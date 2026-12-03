@@ -161,6 +161,8 @@ def bazos():
             raise
         items = RE_ITEM.findall(h)
         if not items:
+            if start == 0:  # první stránka bez inzerátů = změna HTML nebo blokace, ne konec výsledků
+                raise RuntimeError("první stránka bez inzerátů (změna webu nebo blokace)")
             break
         for href, iid, title, popis, cena, lok in items:
             if iid in seen_ids:
