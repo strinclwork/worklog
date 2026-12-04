@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hlídač inzerátů: VW Golf VII 1.2 TSI 81 kW hatchback, rok od 2014, max 190 000 km, max 230 000 Kč.
+"""Hlídač inzerátů: VW Golf VII 1.2 TSI 81 kW hatchback, rok od 2016, max 190 000 km, max 230 000 Kč.
 
 Zdroje: sauto.cz (JSON API) a auto.bazos.cz (HTML).
 Nové inzeráty porovnává se souborem seen.json (ID už viděných inzerátů).
@@ -24,7 +24,7 @@ from pathlib import Path
 MAX_KM = 190_000
 MAX_CENA = 230_000
 MIN_CENA = 40_000      # Bazoš: odfiltruje díly a příslušenství
-ROK_OD = 2014          # Golf VII 1.2 TSI: výroba cca 11/2012 až 2017
+ROK_OD = 2016          # Golf VII 1.2 TSI: výroba cca 11/2012 až 2017
 ROK_2012_POVOLIT = False  # 2012 projde jen se zmínkou VII/7 nebo s 1. registrací 10–12/2012
 VYKON_KW = 81          # 1.2 TSI 81 kW = 110 k; Sauto filtruje přes API, Bazoš z textu
 # ---------------------------------------------
