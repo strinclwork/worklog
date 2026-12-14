@@ -1,7 +1,7 @@
-# Golf VII 1.2 TSI 81 kW, od 2016 – 13. 12. 2026
+# Golf VII 1.2 TSI 81 kW, od 2016 – 14. 12. 2026
 
 Vyhovuje celkem: 16 | nové: 1
 
 | Zdroj | Inzerát | Rok | Najeto | Cena | Převodovka | Místo | Pozn. |
 |---|---|---|---|---|---|---|---|
-| Bazoš | [Volkswagen Golf 7 1.2 TSI 81kw DSG-7 stupňová](https://auto.bazos.cz/inzerat/227685986/volkswagen-golf-7-12-tsi-81kw-dsg-7-stupnova.php) | 2016 | 160 000 km | 189 999 Kč | DSG | Karviná |  |
+| Bazoš | [VW Golf 1.2tsi 81kw,r.v.2016, ALLSTAR,naj 149tkm,](https://auto.bazos.cz/inzerat/227722950/vw-golf-12tsi-81kwrv2016-allstarnaj-149tkm.php) | 2016 | 149 000 km | 225 000 Kč |  | Louny |  |
