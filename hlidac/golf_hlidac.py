@@ -84,19 +84,30 @@ def sauto():
         "tachometer_to": MAX_KM,
         "price_to": MAX_CENA,
         "fuel_seo": "benzin",
-        "vehicle_body_seo": "hatchback",
         "engine_volume_from": 1100,
         "engine_volume_to": 1300,
         "engine_power_from": VYKON_KW,
         "engine_power_to": VYKON_KW,
         "limit": 100,
     }
+    # karoserie: prodejci ji často nevyplní, proto se nefiltruje na hatchback,
+    # ale vyřadí se inzeráty označené jako kombi
+    kombi_ids, off = set(), 0
+    while True:
+        k = json.loads(get(base + "?" + urllib.parse.urlencode(dict(params, vehicle_body_seo="kombi", offset=off))))
+        kr = k.get("results", [])
+        kombi_ids |= {i["id"] for i in kr}
+        off += len(kr)
+        if not kr or off >= k["pagination"]["total"]:
+            break
     out, offset = [], 0
     while True:
         params["offset"] = offset
         d = json.loads(get(base + "?" + urllib.parse.urlencode(params)))
         res = d.get("results", [])
         for it in res:
+            if it["id"] in kombi_ids:
+                continue
             text = it.get("name") or f"Volkswagen Golf {it.get('additional_model_name','')}"
             mdate = it.get("in_operation_date") or it.get("manufacturing_date") or ""
             rok = int(mdate[:4]) if mdate[:4].isdigit() else None
@@ -148,8 +159,16 @@ def parse_rok(text):
 
 
 def bazos():
-    out, seen_ids, start = [], set(), 0
-    q = {"hledat": "golf 1.2 tsi", "rubriky": "auto", "hlokalita": "", "humkreis": "25",
+    out, seen_ids = [], set()
+    # fulltext Bazoše nebere "1,2" a "1.2tsi" jako "1.2 tsi", proto víc dotazů
+    for qi, hledat in enumerate(("golf 1.2 tsi", "golf 1,2 tsi", "golf 1.2tsi", "golf 1,2tsi")):
+        _bazos_dotaz(hledat, qi == 0, out, seen_ids)
+    return out
+
+
+def _bazos_dotaz(hledat, prvni, out, seen_ids):
+    start = 0
+    q = {"hledat": hledat, "rubriky": "auto", "hlokalita": "", "humkreis": "25",
          "cenaod": "", "cenado": str(MAX_CENA), "order": ""}
     while start < 400:
         path = "volkswagen/" + (f"{start}/" if start else "")
@@ -161,7 +180,7 @@ def bazos():
             raise
         items = RE_ITEM.findall(h)
         if not items:
-            if start == 0:  # první stránka bez inzerátů = změna HTML nebo blokace, ne konec výsledků
+            if start == 0 and prvni:  # první stránka bez inzerátů = změna HTML nebo blokace, ne konec výsledků
                 raise RuntimeError("první stránka bez inzerátů (změna webu nebo blokace)")
             break
         for href, iid, title, popis, cena, lok in items:
@@ -209,7 +228,6 @@ def bazos():
                 "pozn": pozn,
             })
         start += 40
-    return out
 
 
 # ---------------- VÝSTUP ----------------
