@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Hlídač inzerátů: VW Golf VII 1.2 TSI 81 kW hatchback, rok od 2016, max 150 000 km, max 220 000 Kč.
+"""Hlídač inzerátů: VW Golf VII 1.2 TSI 81 kW, jen hatchback, rok od 2016, max 150 000 km, max 220 000 Kč.
 
-Zdroje: sauto.cz (JSON API) a auto.bazos.cz (HTML).
+Zdroje: sauto.cz (JSON API), auto.bazos.cz (HTML), sbazar.cz (JSON API), aaaauto.cz (schema.org ve výpisu).
 Nové inzeráty porovnává se souborem seen.json (ID už viděných inzerátů).
 
 Použití:
@@ -84,30 +84,19 @@ def sauto():
         "tachometer_to": MAX_KM,
         "price_to": MAX_CENA,
         "fuel_seo": "benzin",
+        "vehicle_body_seo": "hatchback",
         "engine_volume_from": 1100,
         "engine_volume_to": 1300,
         "engine_power_from": VYKON_KW,
         "engine_power_to": VYKON_KW,
         "limit": 100,
     }
-    # karoserie: prodejci ji často nevyplní, proto se nefiltruje na hatchback,
-    # ale vyřadí se inzeráty označené jako kombi
-    kombi_ids, off = set(), 0
-    while True:
-        k = json.loads(get(base + "?" + urllib.parse.urlencode(dict(params, vehicle_body_seo="kombi", offset=off))))
-        kr = k.get("results", [])
-        kombi_ids |= {i["id"] for i in kr}
-        off += len(kr)
-        if not kr or off >= k["pagination"]["total"]:
-            break
     out, offset = [], 0
     while True:
         params["offset"] = offset
         d = json.loads(get(base + "?" + urllib.parse.urlencode(params)))
         res = d.get("results", [])
         for it in res:
-            if it["id"] in kombi_ids:
-                continue
             text = it.get("name") or f"Volkswagen Golf {it.get('additional_model_name','')}"
             mdate = it.get("in_operation_date") or it.get("manufacturing_date") or ""
             rok = int(mdate[:4]) if mdate[:4].isdigit() else None
@@ -230,6 +219,130 @@ def _bazos_dotaz(hledat, prvni, out, seen_ids):
         start += 40
 
 
+# ---------------- SBAZAR ----------------
+NE_HATCHBACK = re.compile(r"\b(sportsvan|plus|cabrio|kabrio|cabriolet|kabriolet)\b", re.I)
+
+
+def sbazar():
+    """Sbazar (Seznam). Inzeráty zrcadlené ze Sauta se přeskočí (Sauto se prohledává zvlášť),
+    u ostatních se kvůli roku, km a výkonu načte detail."""
+    base = "https://www.sbazar.cz/api/v1/items/search"
+    kandidati = {}
+    for fraze in ("golf 1.2 tsi", "golf 1,2 tsi"):
+        offset = 0
+        while offset < 600:
+            d = json.loads(get(base + "?" + urllib.parse.urlencode(
+                {"phrase": fraze, "limit": 60, "offset": offset})))
+            res = d.get("results", [])
+            for it in res:
+                nazev = it.get("name") or ""
+                cena = it.get("price") or 0
+                if it.get("is_advert_mirroring") or "volkswagen" not in (it.get("category") or {}).get("seo_name", ""):
+                    continue
+                if "golf" not in nazev.lower() or not re.search(r"1[.,]\s?2\s*tsi", nazev.lower()):
+                    continue
+                if KOMBI.search(nazev) or NE_HATCHBACK.search(nazev) or PRODANO.search(nazev):
+                    continue
+                if cena and not (MIN_CENA <= cena <= MAX_CENA):
+                    continue
+                kandidati[it["id"]] = it
+            offset += len(res)
+            if not res or offset >= d["pagination"]["total"]:
+                break
+    out = []
+    for iid, it in kandidati.items():
+        det = json.loads(get(f"https://www.sbazar.cz/api/v1/items/{iid}")).get("result", {})
+        popis = det.get("description") or ""
+        text = f"{it['name']} {popis}"
+        low = text.lower()
+        m = re.search(r"karoserie:\s*(\w+)", low)
+        if m and m.group(1) != "hatchback":
+            continue
+        m = re.search(r"stav tachometru:\s*([\d\s]+)\s*km", low)
+        km = int(re.sub(r"\D", "", m.group(1))) if m else parse_km(text)
+        if km is not None and km > MAX_KM:
+            continue
+        m = re.search(r"v provozu od:\s*\d{1,2}\.(\d{1,2})\.(\d{4})", low)
+        rok, mesic = (int(m.group(2)), int(m.group(1))) if m else (parse_rok(text), None)
+        ok, pozn = rok_ok(rok, text, mesic)
+        if not ok:
+            continue
+        ok_v, pozn_v = vykon_ok(text)
+        if not ok_v:
+            continue
+        pozn = ", ".join(x for x in (pozn, pozn_v, "" if km else "km neuvedeny") if x)
+        loc = it.get("locality") or {}
+        out.append({
+            "id": f"sbazar-{iid}",
+            "zdroj": "Sbazar",
+            "nazev": it["name"].strip(),
+            "cena": it.get("price") or None,
+            "km": km,
+            "rok": rok,
+            "prevodovka": ("Manuální" if re.search(r"převodovka:\s*manu|manuál", low)
+                           else "DSG" if re.search(r"\bdsg\b|převodovka:\s*autom", low) else ""),
+            "misto": loc.get("district") or loc.get("municipality", ""),
+            "url": f"https://www.sbazar.cz/inzerat/{it['seo_name']}",
+            "pozn": pozn,
+        })
+    return out
+
+
+# ---------------- AAA AUTO ----------------
+RE_JSONLD = re.compile(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', re.S)
+
+
+def aaaauto():
+    """AAA Auto: strukturovaná data (schema.org) přímo ve výpisu, bez detailů."""
+    out, page = [], 1
+    while page <= 20:
+        h = get(f"https://www.aaaauto.cz/ojete-vozy/volkswagen/golf?page={page}")
+        auta = []
+        for blok in RE_JSONLD.findall(h):
+            try:
+                d = json.loads(blok)
+            except ValueError:
+                continue
+            uzly = d if isinstance(d, list) else d.get("@graph", [d])
+            for x in uzly:
+                if isinstance(x, dict) and x.get("@type") == "ItemList":
+                    auta += [e.get("item") or {} for e in x.get("itemListElement", [])]
+        if not auta:
+            if page == 1:
+                raise RuntimeError("první stránka bez inzerátů (změna webu nebo blokace)")
+            break
+        for a in auta:
+            eng = a.get("vehicleEngine") or {}
+            ccm = (eng.get("engineDisplacement") or {}).get("value") or 0
+            kw = (eng.get("enginePower") or {}).get("value")
+            km = (a.get("mileageFromOdometer") or {}).get("value")
+            cena = (a.get("offers") or {}).get("price")
+            rok = int(str(a.get("dateVehicleFirstRegistered") or "0")[:4]) or None
+            if not (1100 <= ccm <= 1300) or kw != VYKON_KW:
+                continue
+            if (a.get("bodyType") or "").lower() != "hatchback":
+                continue
+            if (rok and rok < ROK_OD) or (km and km > MAX_KM) or (cena and cena > MAX_CENA):
+                continue
+            url = (a.get("@id") or "").split("#")[0]
+            out.append({
+                "id": "aaa-" + url.rstrip("/").split("/")[-1],
+                "zdroj": "AAA Auto",
+                "nazev": a.get("name", ""),
+                "cena": cena,
+                "km": km,
+                "rok": rok,
+                "prevodovka": {"Manual": "Manuální", "Automatic": "Automatická"}.get(a.get("vehicleTransmission"), ""),
+                "misto": "",
+                "url": url,
+                "pozn": "",
+            })
+        if f"golf?page={page + 1}" not in h:
+            break
+        page += 1
+    return out
+
+
 # ---------------- VÝSTUP ----------------
 def fmt(n, unit):
     return f"{n:,}".replace(",", " ") + f" {unit}" if n else "?"
@@ -252,7 +365,7 @@ def main():
     a = ap.parse_args()
 
     vse, chyby = [], []
-    for nazev, fn in (("Sauto", sauto), ("Bazoš", bazos)):
+    for nazev, fn in (("Sauto", sauto), ("Bazoš", bazos), ("Sbazar", sbazar), ("AAA Auto", aaaauto)):
         try:
             vse += fn()
         except Exception as e:  # zdroj nedostupný, druhý běží dál
