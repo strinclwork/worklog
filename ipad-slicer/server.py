@@ -9,6 +9,7 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -54,7 +55,9 @@ class Aplikace:
             self.uloz()
         self.program, zdroje = slicer.najdi_studio(self.n["studio"])
         self.profily = Profily(zdroje / "profiles" / "BBL")
-        if os.environ.get("APPDATA"):
+        if sys.platform == "darwin":
+            pridej_vlastni(self.profily, Path.home() / "Library/Application Support/BambuStudio/user")
+        elif os.environ.get("APPDATA"):
             pridej_vlastni(self.profily, Path(os.environ["APPDATA"]) / "BambuStudio" / "user")
         self.model_id = self.profily._surove["machine"][self.profily.model].get("model_id", "")
         self._nabidka = None
@@ -410,10 +413,15 @@ class Obsluha(BaseHTTPRequestHandler):
 def adresy():
     ven = []
     try:
-        for a in socket.gethostbyname_ex(socket.gethostname())[2]:
+        if sys.platform == "darwin":  # Mac přes jméno počítače svou adresu většinou nevrátí
+            text = subprocess.run(["/sbin/ifconfig"], capture_output=True, text=True, timeout=5).stdout
+            nalezene = re.findall(r"^\s+inet (\d+\.\d+\.\d+\.\d+)", text, re.M)
+        else:
+            nalezene = socket.gethostbyname_ex(socket.gethostname())[2]
+        for a in nalezene:
             if not a.startswith(("127.", "169.254.")) and a not in ven:
                 ven.append(a)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
     return ven or ["IP-adresa-pocitace"]
 

@@ -41,15 +41,21 @@ def najdi_studio(rucne=""):
         if zaklad:
             kandidati.append(os.path.join(zaklad, "Bambu Studio", "bambu-studio.exe"))
             kandidati.append(os.path.join(zaklad, "Programs", "Bambu Studio", "bambu-studio.exe"))
+    if sys.platform == "darwin":
+        for slozka in ("/Applications", os.path.expanduser("~/Applications")):
+            kandidati.append(os.path.join(slozka, "BambuStudio.app"))
     for k in kandidati:
+        if k.rstrip("/").endswith(".app"):
+            k = os.path.join(k, "Contents", "MacOS", "BambuStudio")
         program = Path(k).resolve()
         if program.is_file():
-            for zdroje in (program.parent / "resources", program.parent.parent / "resources"):
+            for zdroje in (program.parent / "resources", program.parent.parent / "resources",
+                           program.parent.parent / "Resources"):
                 if (zdroje / "profiles" / "BBL").is_dir():
                     return program, zdroje
     raise ChybaSliceru(
         "Nenašel jsem Bambu Studio. Nainstalujte ho, nebo do data/nastaveni.json "
-        "doplňte do položky studio celou cestu k bambu-studio.exe."
+        "doplňte do položky studio celou cestu k bambu-studio.exe (na Macu k BambuStudio.app)."
     )
 
 

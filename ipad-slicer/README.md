@@ -1,18 +1,29 @@
 # Slicer P2S pro iPad
 
-Slicer pro Bambu Lab P2S, který se ovládá z prohlížeče iPadu. Výpočet dělá Bambu Studio na počítači s Windows.
+Slicer pro Bambu Lab P2S, který se ovládá z prohlížeče iPadu. Výpočet dělá Bambu Studio na počítači s Windows nebo na Macu.
 
     iPad (Safari)  ->  počítač: server.py + Bambu Studio  ->  P2S
 
 Počítač musí být zapnutý a nesmí usnout.
 
-## Instalace na počítači
+## Instalace na Windows
 
 1. Nainstaluj [Bambu Studio](https://bambulab.com/en/download/studio) a [Python](https://www.python.org/downloads/) 3.10 nebo novější.
 2. Zkopíruj složku `ipad-slicer` na disk, třeba do `C:\ipad-slicer`.
 3. Spusť `start.bat`. Poprvé si stáhne dva balíčky.
 4. Když se zeptá Windows Firewall, povol přístup v **privátních** sítích.
 5. V okně se ukáže adresa a PIN. Okno nech otevřené.
+
+## Instalace na Macu
+
+Stačí i starší Mac s Intelem. Bambu Lab uvádí macOS 11.7 nebo novější.
+
+1. Nainstaluj [Bambu Studio](https://bambulab.com/en/download/studio) do složky Aplikace a jednou ho otevři, ať ho macOS povolí.
+2. Nainstaluj [Python](https://www.python.org/downloads/macos/) 3.10 nebo novější.
+3. Složku `ipad-slicer` dej do své domovské složky, ne do Stažených souborů.
+4. Klepni na `start.command` pravým tlačítkem a dej **Otevřít**. Příště už stačí poklepat.
+5. Když se macOS zeptá na příchozí připojení pro Python, dej **Povolit**.
+6. Nech Mac v nabíječce s otevřeným víkem. Se zavřeným víkem usne.
 
 ## iPad
 
@@ -65,8 +76,9 @@ Z 3MF se načtou i barvy dílů a malované barvy. Malování přímo v appce ne
 
 | Projev | Řešení |
 |---|---|
-| Nenašel jsem Bambu Studio | Do `data/nastaveni.json` doplň `"studio": "C:\\cesta\\bambu-studio.exe"` |
+| Nenašel jsem Bambu Studio | Do `data/nastaveni.json` doplň `"studio": "C:\\cesta\\bambu-studio.exe"`, na Macu `"studio": "/cesta/BambuStudio.app"` |
 | iPad se nepřipojí | Stejná Wi-Fi, firewall, počítač neusnul |
+| Mac píše, že `start.command` nejde spustit | V Terminálu: `chmod +x ~/ipad-slicer/start.command` |
 | Tiskárna povel odmítla | Zapnout Developer Mode |
 | Povel odešel, tiskárna nezačala | Zkontroluj displej. V `data/nastaveni.json` jde změnit `url_tisku`, například na `file:///sdcard/{soubor}` nebo `file:///media/usb0/{soubor}` |
 | Čisticí věž je moc blízko | Posuň věž nebo model, případně dej Rozmístit |
