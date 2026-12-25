@@ -65,6 +65,10 @@ class Profily:
         ]
         return sorted(nalez)
 
+    def popis_filamentu(self, nazev):
+        f = self.slozeny("filament", nazev)
+        return {"nazev": nazev, "kod": f.get("filament_id") or "", "typ": (f.get("filament_type") or ["?"])[0]}
+
     def nabidka(self, tiskarna):
         """Kvality a filamenty, které Bambu pro danou trysku povoluje."""
         ven = {}

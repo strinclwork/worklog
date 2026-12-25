@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/OrbitControls.js';
 import { nacti } from '/modely.js';
+import { rozloz, precisluj } from '/malba.js';
 
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const doba = t => (t || '').replace(/(\d+)d/, '$1 d').replace(/(\d+)h/, '$1 h').replace(/(\d+)m/, '$1 min').replace(/(\d+)s/, '$1 s');
@@ -72,28 +73,153 @@ function postavStul() {
   ovl.update();
 }
 
+// ---------- filamenty ----------
+// Filament je objekt {nazev, barva}. Díly na něj odkazují přímo, číslo dostane až při slicování.
+let filamenty = [];
+const kratce = n => n.replace(/ @.*$/, '');
+const tryska = () => nabidka.trysky.find(x => x.mm === $('#tryska').value);
+function najdiProfil(nazev, kod, typ) {
+  const f = tryska().filament;
+  return (f.find(x => x.nazev === nazev) || (kod && f.find(x => x.kod === kod)) || (nazev && f.find(x => kratce(x.nazev) === kratce(nazev)))
+    || (typ && (f.find(x => kratce(x.nazev) === 'Generic ' + typ) || f.find(x => x.typ === typ))) || f.find(x => x.nazev === tryska().vychozi_filament) || f[0]).nazev;
+}
+const typF = f => tryska().filament.find(x => x.nazev === f.nazev)?.typ;
+function pouzite() {
+  const s = new Set();
+  for (const m of modely.children) for (const d of m.children) for (const st of d.userData.stavy) s.add(filamentStavu(d, st));
+  return filamenty.filter(f => s.has(f));
+}
+const filamentStavu = (d, st) => (st && d.userData.mapa[st]) || d.userData.filament;
+function tlacitko(text, akce, popis) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'tl'; b.textContent = text; b.onclick = akce;
+  if (popis) b.setAttribute('aria-label', popis);
+  return b;
+}
+function kresliFilamenty() {
+  const uz = pouzite();
+  $('#filamenty').replaceChildren(...filamenty.map((f, i) => {
+    const r = document.createElement('div'), c = document.createElement('input'), s = document.createElement('select'), n = document.createElement('span');
+    r.className = 'filament'; n.className = 'mono'; n.textContent = i + 1;
+    c.type = 'color'; c.value = f.barva.toLowerCase(); c.setAttribute('aria-label', `Barva filamentu ${i + 1}`);
+    c.oninput = () => { f.barva = c.value.toUpperCase(); obarvi(); };
+    c.onchange = () => { ulozVolby(); zmeneno(); };
+    napln(s, tryska().filament.map(x => [x.nazev, kratce(x.nazev)]), f.nazev);
+    s.setAttribute('aria-label', `Materiál filamentu ${i + 1}`);
+    s.onchange = () => { f.nazev = s.value; ulozVolby(); zmeneno(); };
+    const x = tlacitko('×', () => { filamenty.splice(i, 1); ulozVolby(); zmeneno(); }, `Odebrat filament ${i + 1}`);
+    x.disabled = filamenty.length < 2 || uz.includes(f);
+    r.append(n, c, s, x);
+    return r;
+  }));
+  $('#jednaBarva').hidden = uz.length < 2;
+  $('#pridejFilament').disabled = filamenty.length >= nabidka.nejvic_filamentu;
+  $('#barvy').replaceChildren(...filamenty.map((f, i) => {
+    const b = tlacitko(i + 1, () => prirad(f), `Použít filament ${i + 1}`), v = document.createElement('span');
+    v.className = 'vz'; v.style.background = f.barva; b.prepend(v);
+    b.classList.toggle('zap', cilove().some(d => d.userData.filament === f));
+    return b;
+  }));
+}
+const cilove = () => !vybrany ? [] : $('#jenDil').checked && vybranyDil ? [vybranyDil] : vybrany.children;
+function prirad(f) { for (const d of cilove()) d.userData.filament = f; prepocti(); }
+function prepocti() { obarvi(); zmeneno(); }
+$('#pridejFilament').onclick = () => {
+  const palta = ['#F1F0EC', '#6B82A0', '#C12E1F', '#F4B400', '#00AE42', '#1B1B1D'];
+  filamenty.push({ nazev: filamenty[0].nazev, barva: palta.find(b => !filamenty.some(f => f.barva === b)) || '#808080' });
+  ulozVolby(); obnov();
+};
+$('#zAms').onclick = async () => {
+  await obnovStav();
+  const t = stav?.tiskarna, c = (t?.civky || []).filter(x => x.id !== 'ext');
+  if (!c.length) { $('#zprava').textContent = !t ? 'Nejdřív v Nastavení vyplň údaje tiskárny.' : t.chyba || 'V AMS není žádný rozpoznaný filament.'; return; }
+  $('#zprava').textContent = '';
+  const uz = pouzite();
+  filamenty = filamenty.filter(f => uz.includes(f));
+  for (const x of c) {
+    const f = { nazev: najdiProfil('', x.kod, x.typ), barva: x.barva.toUpperCase() };
+    if (filamenty.length < nabidka.nejvic_filamentu && !filamenty.some(y => typF(y) === typF(f) && y.barva === f.barva)) filamenty.push(f);
+  }
+  ulozVolby(); zmeneno();
+};
+$('#jednaBarva').onclick = () => {
+  if (!confirm('Vytisknout všechno prvním filamentem? Barvy modelů se zahodí.')) return;
+  for (const m of modely.children) for (const d of m.children) { smazMalbu(d); d.userData.filament = filamenty[0]; }
+  prepocti();
+};
+
 // ---------- modely ----------
-let vybrany = null, pokladam = false;
-const BARVA = 0xc7c5bf, BARVA_V = 0x8fa6c4;
-function kvadr(m) { m.updateMatrixWorld(true); return new THREE.Box3().setFromObject(m, true); }
-function usad(m) { m.position.z -= kvadr(m).min.z; }
-function pridej(pozice, nazev) {
+// Model je skupina dílů. Díl drží původní síť (zdroj), malbu z 3MF a filament.
+let vybrany = null, vybranyDil = null, pokladam = false;
+const kvadr = m => { m.updateMatrixWorld(true); return new THREE.Box3().setFromObject(m, true); };
+const usad = m => { m.position.z -= kvadr(m).min.z; };
+function novyDil(zdroj, malba, nazev, filament, mapa) {
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pozice), 3));
-  g.computeBoundingBox();
-  const s = g.boundingBox.getCenter(new THREE.Vector3());
-  g.translate(-s.x, -s.y, -s.z);
+  let stavy = [0], stavTroj = null, body = zdroj;
+  if (malba) {
+    const b = [], st = [];
+    malba.forEach((t, i) => {
+      const v = [0, 3, 6].map(k => [zdroj[i * 9 + k], zdroj[i * 9 + k + 1], zdroj[i * 9 + k + 2]]);
+      if (t) rozloz(t, v, (x, s) => { b.push(...x[0], ...x[1], ...x[2]); st.push(s); });
+      else { b.push(...v[0], ...v[1], ...v[2]); st.push(0); }
+    });
+    body = new Float32Array(b); stavTroj = Uint8Array.from(st); stavy = [...new Set(st)];
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(body.length), 3));
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(body, 3));
   g.computeVertexNormals();
-  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: BARVA, roughness: .75, side: THREE.DoubleSide }));
-  m.name = nazev;
+  const d = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ roughness: .75, side: THREE.DoubleSide, vertexColors: !!malba }));
+  d.name = nazev;
+  d.userData = { zdroj, malba, stavy, stavTroj, filament, mapa: mapa || {} };
+  return d;
+}
+function smazMalbu(d) {
+  if (!d.userData.malba) return;
+  const n = novyDil(d.userData.zdroj, null, d.name, d.userData.filament);
+  uvolni(d);
+  d.geometry = n.geometry; d.material = n.material; d.userData = n.userData;
+}
+// Geometrii sdílejí kopie, uvolní se až s poslední z nich.
+function uvolni(d) {
+  let n = 0;
+  modely.traverse(o => { if (o.geometry === d.geometry) n++; });
+  if (n <= 1) d.geometry.dispose();
+  d.material.dispose();
+}
+function obarvi() {
+  const c = new THREE.Color();
+  for (const m of modely.children) for (const d of m.children) {
+    const { stavTroj } = d.userData;
+    if (stavTroj) {
+      const a = d.geometry.getAttribute('color'), paleta = {};
+      for (const s of d.userData.stavy) paleta[s] = c.set(filamentStavu(d, s).barva).toArray();
+      stavTroj.forEach((s, i) => { for (let k = 0; k < 3; k++) a.array.set(paleta[s], i * 9 + k * 3); });
+      a.needsUpdate = true;
+      d.material.color.set(0xffffff);
+    } else d.material.color.set(d.userData.filament.barva);
+  }
+  kresli();
+}
+function pridej(model, slot) {
+  const m = new THREE.Group(), k = new THREE.Box3(), v = new THREE.Vector3();
+  for (const d of model.dily) for (let i = 0; i < d.pozice.length; i += 3) k.expandByPoint(v.fromArray(d.pozice, i));
+  const s = k.getCenter(new THREE.Vector3());
+  m.name = model.nazev;
+  for (const d of model.dily) {
+    for (let i = 0; i < d.pozice.length; i += 3) { d.pozice[i] -= s.x; d.pozice[i + 1] -= s.y; d.pozice[i + 2] -= s.z; }
+    const zaklad = slot(d.filament), mapa = {};
+    const x = novyDil(d.pozice, d.malba, d.nazev, zaklad);
+    for (const st of x.userData.stavy) if (st) mapa[st] = slot(st);
+    x.userData.mapa = mapa;
+    m.add(x);
+  }
   m.position.set(PLOCHA[0] / 2, PLOCHA[1] / 2, 0);
   modely.add(m);
   usad(m);
   return m;
 }
-function vyber(m) {
-  vybrany = m;
-  modely.children.forEach(x => x.material.color.set(x === m ? BARVA_V : BARVA));
+function vyber(m, dil = null) {
+  vybrany = m; vybranyDil = dil || m?.children[0] || null;
   if (m) $('#meritko').value = cislo(m.scale.x * 100, 2);
   pokladej(false);
   obnov();
@@ -102,6 +228,26 @@ function pokladej(z) {
   pokladam = z;
   $('[data-n=plocha]').classList.toggle('zap', z);
 }
+
+// Čisticí věž: poloha jde do sliceru, velikost je odhad podle počtu filamentů.
+const vez = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x3f4a5c, transparent: true, opacity: .55, roughness: 1 }));
+const LEM_VEZE = 4;
+let vezXY = null;
+vez.visible = false;
+scena.add(vez);
+const stranaVeze = () => 20 + 5 * pouzite().length;
+function vychoziVez() { const s = stranaVeze(); vezXY = [PLOCHA[0] - s - 15, PLOCHA[1] - s - 15]; }
+function postavVez() {
+  vez.visible = karta === 'priprava' && pouzite().length > 1;
+  if (!vez.visible) return;
+  if (!vezXY) vychoziVez();
+  const s = stranaVeze(), vyska = Math.max(1, ...modely.children.map(m => m.userData.k.max.z)), nej = i => PLOCHA[i] - s - LEM_VEZE - 1;
+  vezXY = vezXY.map((x, i) => Math.min(nej(i), Math.max(LEM_VEZE + 1, x)));
+  vez.scale.set(s + 2 * LEM_VEZE, s + 2 * LEM_VEZE, vyska);
+  vez.position.set(vezXY[0] + s / 2, vezXY[1] + s / 2, vyska / 2);
+}
+const kvadrVeze = () => new THREE.Box3().setFromObject(vez);
+
 function problem() {
   for (const m of modely.children) {
     const k = m.userData.k;
@@ -111,21 +257,32 @@ function problem() {
 }
 function obnov() {
   const priprava = karta === 'priprava', n = modely.children.length;
-  modely.children.forEach(m => { m.userData.k = kvadr(m); });
+  modely.children.forEach(m => {
+    m.userData.k = kvadr(m);
+    m.children.forEach(d => d.material.emissive.set(m === vybrany && (!$('#jenDil').checked || d === vybranyDil) ? 0x26364f : 0));
+  });
+  if (nabidka) { kresliFilamenty(); postavVez(); }
   $('#prazdno').hidden = !priprava || n > 0;
   $('#nastroje').hidden = !priprava || !vybrany;
   $('#posuvnik').hidden = karta !== 'vrstvy';
+  const dilu = vybrany?.children.length || 0;
+  $('#radekDil').hidden = $('[data-n=rozdelit]').hidden = dilu < 2;
+  $('[data-n=malba]').hidden = !cilove().some(d => d.userData.malba);
   let t = '';
   if (priprava && vybrany) {
     const v = vybrany.userData.k.getSize(new THREE.Vector3());
-    t = `${vybrany.name}\n${cislo(v.x)} × ${cislo(v.y)} × ${cislo(v.z)} mm`;
+    t = `${vybrany.name}${dilu > 1 ? `, dílů: ${dilu}` : ''}\n${cislo(v.x)} × ${cislo(v.y)} × ${cislo(v.z)} mm`;
+    if (dilu > 1 && $('#jenDil').checked) t += `\nVybraný díl: ${vybranyDil.name}`;
     if (Math.max(v.x, v.y, v.z) < 3) t += '\nModel je velmi malý. Není v palcích nebo metrech?';
   }
   if (priprava && pokladam) t += '\nKlepni na plochu, která má ležet na podložce.';
   const p = problem();
   if (priprava && p) t += '\n' + p;
-  $('#info').textContent = t;
-  $('#slicovat').disabled = !n || !!p || !nabidka;
+  if (vez.visible && modely.children.some(m => m.userData.k.intersectsBox(kvadrVeze()))) t += '\nČisticí věž překrývá model. Posuň ji prstem.';
+  const typy = priprava && nabidka ? [...new Set(pouzite().map(typF))] : [];
+  if (typy.length > 1) t += `\nRůzné materiály: ${typy.join(' + ')}. Nemusí spolu držet a chtějí jinou teplotu.`;
+  $('#info').textContent = t.trim();
+  if (!slicuje) $('#slicovat').disabled = !n || !!p || !nabidka;
   kresli();
 }
 function zmeneno() {
@@ -133,28 +290,63 @@ function zmeneno() {
   obnov();
 }
 function rozmisti() {
-  const mezera = 6, okraj = 8, [X, Y] = PLOCHA;
+  const mezera = 6, okraj = 8, X = PLOCHA[0];
+  let Y = PLOCHA[1];
   const p = modely.children.map(m => ({ m, k: kvadr(m) })).map(o => ({ ...o, w: o.k.max.x - o.k.min.x, h: o.k.max.y - o.k.min.y })).sort((a, b) => b.h - a.h);
   let x = 0, y = 0, radek = 0, sirka = 0;
   for (const o of p) {
     if (x > 0 && x + o.w > X - 2 * okraj) { x = 0; y += radek + mezera; radek = 0; }
     o.x = x; o.y = y; x += o.w + mezera; radek = Math.max(radek, o.h); sirka = Math.max(sirka, x - mezera);
   }
+  vezXY = null;
+  if (pouzite().length > 1) {
+    vychoziVez();
+    const volno = vezXY[1] - LEM_VEZE - mezera; // modely před věž, pokud se tam vejdou
+    if (y + radek <= volno) Y = volno;
+  }
   const dx = (X - sirka) / 2, dy = (Y - y - radek) / 2;
   for (const o of p) { o.m.position.x += o.x + dx - o.k.min.x; o.m.position.y += o.y + dy - o.k.min.y; }
 }
 const vstup = $('#soubor');
 $$('[data-vyber]').forEach(b => b.onclick = () => vstup.click());
+
+// Barvy ze souboru převede na filamenty v seznamu. Stejná barva a materiál se použije znovu.
+function prevodBarev(zdrojove) {
+  const mapa = {};
+  let prazdny = !modely.children.length;
+  return c => {
+    const z = zdrojove[c];
+    if (!z) return filamenty[0];
+    if (!mapa[c]) {
+      const nazev = z.nazev ? najdiProfil(z.nazev) : filamenty[0].nazev;
+      mapa[c] = filamenty.find(f => f.barva === z.barva && f.nazev === nazev);
+      if (!mapa[c] && prazdny) { filamenty = []; }
+      prazdny = false;
+      if (!mapa[c] && filamenty.length < nabidka.nejvic_filamentu) filamenty.push(mapa[c] = { nazev, barva: z.barva });
+      mapa[c] ||= nejblizsi(z.barva, filamenty);
+    }
+    return mapa[c];
+  };
+}
+const rgb = b => [1, 3, 5].map(i => parseInt(b.slice(i, i + 2), 16) || 0);
+const rozdil = (a, b) => rgb(a).reduce((s, x, i) => s + (x - rgb(b)[i]) ** 2, 0);
+const nejblizsi = (barva, seznam) => [...seznam].sort((a, b) => rozdil(a.barva, barva) - rozdil(b.barva, barva))[0];
+
 async function otevri(soubory) {
   for (const s of soubory) {
     $('#zprava').textContent = `Načítám ${s.name}`;
     try {
+      if (!nabidka) throw new Error('Nejdřív se připoj k počítači se slicerem.');
+      const v = await nacti(s), slot = prevodBarev(v.filamenty);
       let posledni;
-      for (const m of await nacti(s)) posledni = pridej(m.pozice, m.nazev);
+      for (const m of v.modely) posledni = pridej(m, slot);
+      obarvi();
       rozmisti();
       vyber(posledni);
       zmeneno();
-      $('#zprava').textContent = '';
+      ulozVolby();
+      const n = pouzite().length;
+      $('#zprava').textContent = n > 1 ? `Použité filamenty: ${n}. Barvy a materiály zkontroluj v seznamu nahoře.` : '';
     } catch (e) { $('#zprava').textContent = e.message; break; }
   }
 }
@@ -162,22 +354,47 @@ vstup.onchange = async () => { await otevri([...vstup.files]); vstup.value = '';
 platno.addEventListener('dragover', e => e.preventDefault());
 platno.addEventListener('drop', e => { e.preventDefault(); ukaz('priprava'); otevri([...e.dataTransfer.files]); });
 
+function kopieDilu(d) {
+  const k = new THREE.Mesh(d.geometry, d.material.clone());
+  k.name = d.name; k.userData = { ...d.userData, mapa: { ...d.userData.mapa } };
+  // Barvy malby jsou v geometrii. Kopie má vlastní pole barev, aby šla přebarvit zvlášť.
+  if (d.userData.malba) {
+    k.geometry = new THREE.BufferGeometry();
+    for (const [n, a] of Object.entries(d.geometry.attributes)) k.geometry.setAttribute(n, n === 'color' ? a.clone() : a);
+  }
+  return k;
+}
 function otoc(q) { vybrany.quaternion.premultiply(q); usad(vybrany); zmeneno(); }
 $('#nastroje').onclick = e => {
   const n = e.target.dataset?.n;
   if (!n || !vybrany) return;
   if (n === 'plocha') { pokladej(!pokladam); obnov(); }
   else if (n === 'kopie') {
-    const k = new THREE.Mesh(vybrany.geometry, vybrany.material.clone());
+    const k = new THREE.Group();
     k.name = vybrany.name; k.position.copy(vybrany.position); k.quaternion.copy(vybrany.quaternion); k.scale.copy(vybrany.scale);
+    k.add(...vybrany.children.map(kopieDilu));
     modely.add(k); rozmisti(); vyber(k); zmeneno();
-  } else if (n === 'smazat') {
-    const g = vybrany.geometry;
-    modely.remove(vybrany);
-    if (!modely.children.some(m => m.geometry === g)) g.dispose();
-    vyber(null); zmeneno();
+  } else if (n === 'rozdelit') {
+    const nove = vybrany.children.map(d => {
+      // střed dílu se stane středem nového modelu, aby šel otáčet na místě
+      const z = d.userData.zdroj.slice(), k = new THREE.Box3().setFromArray(z), s = k.getCenter(new THREE.Vector3());
+      for (let i = 0; i < z.length; i += 3) { z[i] -= s.x; z[i + 1] -= s.y; z[i + 2] -= s.z; }
+      const g = new THREE.Group();
+      g.name = d.name; g.quaternion.copy(vybrany.quaternion); g.scale.copy(vybrany.scale);
+      g.position.copy(s.multiply(vybrany.scale).applyQuaternion(vybrany.quaternion).add(vybrany.position));
+      g.add(novyDil(z, d.userData.malba, d.name, d.userData.filament, d.userData.mapa));
+      return g;
+    });
+    vybrany.children.forEach(uvolni);
+    modely.remove(vybrany); modely.add(...nove);
+    nove.forEach(usad); obarvi(); rozmisti(); vyber(nove[0]); zmeneno();
+  } else if (n === 'malba') { cilove().forEach(smazMalbu); prepocti(); }
+  else if (n === 'smazat') {
+    vybrany.children.forEach(uvolni);
+    modely.remove(vybrany); vyber(null); zmeneno();
   } else otoc(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(+(n === 'x'), +(n === 'y'), +(n === 'z')), Math.PI / 2));
 };
+$('#jenDil').onchange = obnov;
 $('#meritko').onchange = e => {
   const h = parseFloat(e.target.value.replace(',', '.'));
   if (h > 0 && h <= 10000) { vybrany.scale.setScalar(h / 100); usad(vybrany); zmeneno(); }
@@ -185,21 +402,24 @@ $('#meritko').onchange = e => {
 };
 $('#rozmistit').onclick = () => { rozmisti(); zmeneno(); };
 
-// klepnutí vybírá, tažení vybraného modelu ho posouvá po podložce
+// klepnutí vybírá, tažení vybraného modelu nebo věže je posouvá po podložce
 const paprsek = new THREE.Raycaster(), rovina = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 let tah = null, dolu = null;
 function zamer(e) {
   const b = r.domElement.getBoundingClientRect();
   paprsek.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), kamera);
 }
+const trefa = () => paprsek.intersectObjects(modely.children, true)[0];
 r.domElement.addEventListener('pointerdown', e => {
   if (karta !== 'priprava') return;
   if (!e.isPrimary) { dolu = null; if (tah) { tah = null; ovl.enabled = true; } return; }
   dolu = [e.clientX, e.clientY];
   zamer(e);
-  const z = !pokladam && vybrany && paprsek.intersectObjects(modely.children)[0];
-  const b = z && z.object === vybrany && paprsek.ray.intersectPlane(rovina, new THREE.Vector3());
-  if (b) { tah = { b, p: vybrany.position.clone(), hnul: false }; ovl.enabled = false; }
+  if (pokladam) return;
+  const z = trefa(), v = vez.visible && paprsek.intersectObject(vez)[0];
+  const co = v && (!z || v.distance < z.distance) ? vez : z && z.object.parent === vybrany ? vybrany : null;
+  const b = co && paprsek.ray.intersectPlane(rovina, new THREE.Vector3());
+  if (b) { tah = { co, b, p: co.position.clone(), v: vezXY?.slice(), hnul: false }; ovl.enabled = false; }
 }, true);
 addEventListener('pointermove', e => {
   if (!tah || !e.isPrimary || !dolu) return;
@@ -207,7 +427,10 @@ addEventListener('pointermove', e => {
   tah.hnul = true;
   zamer(e);
   const b = paprsek.ray.intersectPlane(rovina, new THREE.Vector3());
-  if (b) { vybrany.position.set(tah.p.x + b.x - tah.b.x, tah.p.y + b.y - tah.b.y, tah.p.z); kresli(); }
+  if (!b) return;
+  if (tah.co === vez) { vezXY = [tah.v[0] + b.x - tah.b.x, tah.v[1] + b.y - tah.b.y]; postavVez(); }
+  else tah.co.position.set(tah.p.x + b.x - tah.b.x, tah.p.y + b.y - tah.b.y, tah.p.z);
+  kresli();
 });
 function konec(e) {
   if (!e.isPrimary) return;
@@ -216,51 +439,61 @@ function konec(e) {
   if (t?.hnul) return zmeneno();
   if (!klep || karta !== 'priprava' || e.type === 'pointercancel' || e.target !== r.domElement) return;
   zamer(e);
-  const z = paprsek.intersectObjects(modely.children)[0];
+  const z = trefa();
   if (pokladam && z) {
-    vyber(z.object);
+    vyber(z.object.parent, z.object);
     const n = z.face.normal.clone().transformDirection(z.object.matrixWorld);
     if (n.dot(paprsek.ray.direction) > 0) n.negate();
     otoc(new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, -1)));
-  } else vyber(z ? z.object : null);
+  } else vyber(z ? z.object.parent : null, z?.object);
 }
 addEventListener('pointerup', konec);
 addEventListener('pointercancel', konec);
 
-function doStl() {
-  const pocet = modely.children.reduce((s, m) => s + m.geometry.getAttribute('position').count / 3, 0);
-  const d = new DataView(new ArrayBuffer(84 + 50 * pocet)), v = new THREE.Vector3();
-  d.setUint32(80, pocet, true);
-  let o = 84;
-  for (const m of modely.children) {
-    m.updateMatrixWorld(true);
-    const p = m.geometry.getAttribute('position');
-    for (let i = 0; i < p.count; i += 3) {
+// Tělo požadavku: délka JSON, JSON, pak pro každý díl STL a případně malba.
+function doTela(volby) {
+  const uz = pouzite(), cisloF = f => uz.indexOf(f) + 1, bloky = [], v = new THREE.Vector3();
+  volby.filamenty = uz;
+  volby.vez = uz.length > 1 ? vezXY : null;
+  volby.dily = [];
+  modely.children.forEach((m, mi) => m.children.forEach(d => {
+    d.updateWorldMatrix(true, false);
+    const { zdroj, malba, mapa, filament } = d.userData, n = zdroj.length / 9, w = new DataView(new ArrayBuffer(84 + 50 * n));
+    w.setUint32(80, n, true);
+    let o = 84;
+    for (let i = 0; i < zdroj.length; i += 9) {
       o += 12;
-      for (let k = 0; k < 3; k++) {
-        v.fromBufferAttribute(p, i + k).applyMatrix4(m.matrixWorld);
-        d.setFloat32(o, v.x, true); d.setFloat32(o + 4, v.y, true); d.setFloat32(o + 8, v.z, true);
+      for (let k = 0; k < 9; k += 3) {
+        v.fromArray(zdroj, i + k).applyMatrix4(d.matrixWorld);
+        w.setFloat32(o, v.x, true); w.setFloat32(o + 4, v.y, true); w.setFloat32(o + 8, v.z, true);
         o += 12;
       }
       o += 2;
     }
-  }
-  return d.buffer;
+    bloky.push(w.buffer);
+    const text = malba && new TextEncoder().encode(malba.map(t => t && precisluj(t, s => cisloF(mapa[s] || filament))).join('\n'));
+    if (text) bloky.push(text);
+    // Díl celý překrytý malbou má základní filament, který se nikde netiskne. Číslo přesto musí platit.
+    volby.dily.push({ trojuhelniku: n, objekt: mi + 1, filament: cisloF(filament) || 1, malba: text ? text.length : 0 });
+  }));
+  const j = new TextEncoder().encode(JSON.stringify(volby));
+  return new Blob([Uint32Array.of(j.length), j, ...bloky]);
 }
 
 // ---------- volby a slicování ----------
-const POLE = ['tryska', 'filament', 'proces', 'podlozka', 'vypln', 'steny', 'podpery', 'lem'];
-const kratce = n => n.replace(/ @.*$/, '');
+const POLE = ['tryska', 'proces', 'podlozka', 'vypln', 'steny', 'podpery', 'lem'];
 function napln(sel, polozky, hodnota) {
   sel.replaceChildren(...polozky.map(([v, t]) => new Option(t, v)));
   if (polozky.some(([v]) => v === hodnota)) sel.value = hodnota;
 }
 function podleTrysky(ulozene = {}) {
-  const t = nabidka.trysky.find(x => x.mm === $('#tryska').value);
-  napln($('#filament'), t.filament.map(n => [n, kratce(n)]), t.vychozi_filament);
+  const t = tryska();
   napln($('#proces'), t.process.map(n => [n, kratce(n).replace(/^(\d)\.(\d+)mm/, '$1,$2 mm')]), t.vychozi_process);
-  if (t.filament.includes(ulozene.filament)) $('#filament').value = ulozene.filament;
   if (t.process.includes(ulozene.proces)) $('#proces').value = ulozene.proces;
+  for (const f of filamenty) f.nazev = najdiProfil(f.nazev);
+}
+function ulozVolby() {
+  localStorage.volby = JSON.stringify({ ...Object.fromEntries(POLE.map(x => [x, $('#' + x).value])), filamenty });
 }
 function pripravVolby() {
   let u = {};
@@ -268,11 +501,16 @@ function pripravVolby() {
   napln($('#tryska'), nabidka.trysky.map(t => [t.mm, t.mm.replace('.', ',') + ' mm']), u.tryska || '0.4');
   napln($('#podlozka'), nabidka.podlozky.map(p => [p, { 'Textured PEI Plate': 'Texturovaná PEI', 'High Temp Plate': 'Hladká PEI', 'Engineering Plate': 'Engineering', 'Supertack Plate': 'Cool Plate SuperTack' }[p] || p]), u.podlozka);
   for (const k of ['vypln', 'steny', 'podpery', 'lem']) $('#' + k).value = u[k] || '';
+  if (!modely.children.length) {
+    filamenty = (Array.isArray(u.filamenty) ? u.filamenty : []).filter(f => /^#[0-9A-F]{6}$/.test(f?.barva)).slice(0, nabidka.nejvic_filamentu)
+      .map(f => ({ nazev: String(f.nazev), barva: f.barva }));
+    if (!filamenty.length) filamenty = [{ nazev: '', barva: '#C7C5BF' }];
+  }
   podleTrysky(u);
 }
 for (const k of POLE) $('#' + k).addEventListener('change', () => {
   if (k === 'tryska') podleTrysky();
-  localStorage.volby = JSON.stringify(Object.fromEntries(POLE.map(x => [x, $('#' + x).value])));
+  ulozVolby();
   zmeneno();
 });
 $('#slicovat').onclick = async () => {
@@ -284,7 +522,7 @@ $('#slicovat').onclick = async () => {
   const tl = $('#slicovat'), zpr = $('#zprava'), zacatek = Date.now(), podpis = modelPodpis();
   tl.disabled = true; zpr.textContent = 'Posílám model do počítače';
   try {
-    let u = await api('slicovat?volby=' + encodeURIComponent(JSON.stringify(volby)), { method: 'POST', body: doStl() }).then(o => o.json());
+    let u = await api('slicovat', { method: 'POST', body: doTela(volby) }).then(o => o.json());
     slicuje = u.id; tl.disabled = false; tl.textContent = 'Zrušit slicování';
     while (u.stav === 'slicuje') {
       zpr.textContent = `Slicuji, ${Math.round((Date.now() - zacatek) / 1000)} s`;
@@ -302,10 +540,10 @@ $('#slicovat').onclick = async () => {
   } catch (e) { zpr.textContent = e.message; }
   slicuje = null; tl.textContent = 'Slicovat'; obnov();
 };
-const modelPodpis = () => JSON.stringify([modely.children.map(m => [m.uuid, ...m.matrixWorld.elements]), POLE.map(k => $('#' + k).value)]);
+const modelPodpis = () => JSON.stringify([modely.children.map(m => [m.uuid, ...m.matrixWorld.elements, m.children.map(d => [d.geometry.uuid, filamenty.indexOf(d.userData.filament)])]), filamenty, pouzite().length > 1 && vezXY, POLE.map(k => $('#' + k).value)]);
 
 // ---------- náhled vrstev ----------
-const NAZVY = { 'Outer wall': ['Vnější stěna', 0x6b82a0], 'Inner wall': ['Vnitřní stěna', 0xc7c5bf], 'Overhang wall': ['Převis', 0xf1f0ec], 'Top surface': ['Horní plocha', 0x9fb2cb], 'Bottom surface': ['Spodní plocha', 0x46597a], 'Internal solid infill': ['Plná výplň', 0x7e7b75], 'Sparse infill': ['Řídká výplň', 0x4d4b47], 'Bridge': ['Most', 0xe3dfd2], 'Support': ['Podpěry', 0x5f6b52], 'Support interface': ['Rozhraní podpěr', 0x8a9a78], 'Brim': ['Lem', 0x8f7f63], 'Skirt': ['Obrys', 0x8f7f63], 'Prime tower': ['Čisticí věž', 0x6d5f73], 'Gap infill': ['Výplň mezer', 0xa8a59d], 'Ironing': ['Žehlení', 0xb9c6d8], 'Ostatní': ['Ostatní', 0x66645f] };
+const NAZVY = { 'Outer wall': ['Vnější stěna', 0x6b82a0], 'Inner wall': ['Vnitřní stěna', 0xc7c5bf], 'Overhang wall': ['Převis', 0xf1f0ec], 'Top surface': ['Horní plocha', 0x9fb2cb], 'Bottom surface': ['Spodní plocha', 0x46597a], 'Internal solid infill': ['Plná výplň', 0x7e7b75], 'Sparse infill': ['Řídká výplň', 0x4d4b47], 'Bridge': ['Most', 0xe3dfd2], 'Support': ['Podpěry', 0x5f6b52], 'Support interface': ['Rozhraní podpěr', 0x8a9a78], 'Brim': ['Lem', 0x8f7f63], 'Skirt': ['Obrys', 0x8f7f63], 'Prime tower': ['Čisticí věž', 0x6d5f73], 'Gap infill': ['Výplň mezer', 0xa8a59d], 'Ironing': ['Žehlení', 0xb9c6d8], 'Floating vertical shell': ['Svislá skořepina', 0x8d8a84], 'Ostatní': ['Ostatní', 0x66645f] };
 let nahled = null;
 function uklidDrahy() { drahy.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); }); drahy.clear(); nahled = null; }
 async function nactiDrahy(u) {
@@ -316,10 +554,12 @@ async function nactiDrahy(u) {
   g.setAttribute('position', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(data, 4), 3, 0));
   g.setAttribute('typ', new THREE.InterleavedBufferAttribute(g.getAttribute('position').data, 1, 3));
   const barvy = h.typy.map(t => new THREE.Color(NAZVY[t][1])), vid = h.typy.map(() => 1);
+  // velmi tmavý filament by na tmavém pozadí nebyl vidět, v náhledu se proto zesvětlí
+  const fil = Array.from({ length: 16 }, (_, i) => new THREE.Color(u.filamenty[i]?.barva || '#808080').lerp(new THREE.Color(0xffffff), .08));
   const mat = new THREE.ShaderMaterial({
-    uniforms: { barvy: { value: barvy }, vid: { value: vid }, vrch: { value: 0 } },
-    vertexShader: `attribute float typ; uniform vec3 barvy[${barvy.length}]; uniform float vid[${barvy.length}]; uniform float vrch; varying vec3 b;
-      void main(){ int t=int(typ+.5); vec3 p=position/200.; b=barvy[t]*(p.z>vrch-.001?1.25:mix(.45,.9,p.z/max(vrch,1.)));
+    uniforms: { barvy: { value: barvy }, vid: { value: vid }, vrch: { value: 0 }, fil: { value: fil }, podleF: { value: 0 } },
+    vertexShader: `attribute float typ; uniform vec3 barvy[${barvy.length}]; uniform float vid[${barvy.length}]; uniform float vrch; uniform vec3 fil[16]; uniform float podleF; varying vec3 b;
+      void main(){ int k=int(typ+.5); int f=k/32; int t=k-32*f; vec3 p=position/200.; b=(podleF>.5?fil[f]:barvy[t])*(p.z>vrch-.001?1.25:mix(.45,.9,p.z/max(vrch,1.)));
       gl_Position=vid[t]>.5?projectionMatrix*modelViewMatrix*vec4(p,1.):vec4(2.,2.,2.,1.); }`,
     fragmentShader: 'varying vec3 b; void main(){ gl_FragColor=linearToOutputTexel(vec4(b,1.)); }',
   });
@@ -327,7 +567,7 @@ async function nactiDrahy(u) {
   cary.frustumCulled = false;
   drahy.add(cary);
   const jsou = new Set();
-  for (let i = 3; i < data.length; i += 8) jsou.add(data[i]);
+  for (let i = 3; i < data.length; i += 8) jsou.add(data[i] % 32);
   nahled = { h, g, mat };
   $('#legenda').replaceChildren(...[...jsou].sort((a, b) => a - b).map(t => {
     const l = document.createElement('label'), c = document.createElement('input'), v = document.createElement('span');
@@ -337,8 +577,13 @@ async function nactiDrahy(u) {
     l.append(c, v, NAZVY[h.typy[t]][0]);
     return l;
   }));
-  const s = u.souhrn;
-  radky($('#souhrn'), [['Doba tisku', doba(s.cas)], ['Filament', `${cislo(s.gramy)} g, ${cislo(s.metry, 2)} m`], ['Vrstev', s.vrstev], ['Materiál', kratce(u.filament)]]);
+  const s = u.souhrn, vic = u.filamenty.length > 1;
+  $('#radekBarvy').hidden = !vic;
+  $('#barvyVrstev').value = vic ? 'f' : 't';
+  prepniBarvy();
+  radky($('#souhrn'), [['Doba tisku', doba(s.cas)], ['Filament', `${cislo(s.gramy)} g, ${cislo(s.metry, 2)} m`], ['Vrstev', s.vrstev],
+    ...u.filamenty.map((f, i) => [`${vic ? i + 1 + '. ' : ''}${kratce(f.nazev)}`, s.filamenty[i + 1] ? cislo(s.filamenty[i + 1].celkem) + ' g' : 'nepoužije se']),
+    ...(vic ? [['Výměn filamentu', s.vymen], ['Z toho odpad a věž', cislo(Object.values(s.filamenty).reduce((x, f) => x + f.celkem - f.model, 0)) + ' g']] : [])]);
   $('#zpravaV').textContent = h.orezano ? 'Tisk je hodně velký, náhled ukazuje jen jeho spodní část. Soubor pro tiskárnu je celý.' : '';
   $('#vrstva').max = h.vysky.length; $('#vrstva').value = h.vysky.length;
   vrstva();
@@ -351,6 +596,8 @@ function vrstva() {
   $('#vrstvaText').textContent = `Vrstva ${i} z ${h.vysky.length}, výška ${cislo(h.vysky[i - 1], 2)} mm`;
   kresli();
 }
+function prepniBarvy() { if (nahled) { nahled.mat.uniforms.podleF.value = +($('#barvyVrstev').value === 'f'); kresli(); } }
+$('#barvyVrstev').onchange = prepniBarvy;
 $('#vrstva').oninput = vrstva;
 $('#jenJedna').onchange = vrstva;
 $('#stahnout').onclick = async () => {
@@ -427,8 +674,20 @@ $('#nUloz').onclick = async () => {
 };
 
 let odesilam = false;
-const civka = () => $('#civky input:checked')?.value;
-function obnovTisk() { $('#spustit').disabled = odesilam || !civka() || !$('#oPrazdna').checked; }
+const civky = () => $$('#civky select').map(s => s.value);
+function obnovTisk() {
+  $('#spustit').disabled = odesilam || !civky().length || civky().includes('') || !$('#oPrazdna').checked;
+  $$('#civky select').forEach(s => { s.previousElementSibling.style.background = s.selectedOptions[0]?.dataset.barva || 'none'; });
+}
+// Ke každému filamentu najde cívku stejného materiálu. Páry se berou od nejpodobnější barvy,
+// stejná cívka se použije dvakrát, jen když už jiná vhodná nezbývá.
+function navrhniCivky(filamentyU, vse) {
+  const ven = filamentyU.map(() => ''), uz = new Set();
+  const pary = filamentyU.flatMap((f, i) => vse.filter(c => c.typ === f.typ).map(c => ({ i, id: c.id, d: rozdil(f.barva, c.barva) }))).sort((a, b) => a.d - b.d);
+  for (const p of pary) if (!ven[p.i] && !uz.has(p.id)) { ven[p.i] = p.id; uz.add(p.id); }
+  for (const p of pary) ven[p.i] ||= p.id;
+  return ven;
+}
 $('#kTisku').onclick = async () => {
   await obnovStav();
   const t = stav?.tiskarna;
@@ -436,13 +695,15 @@ $('#kTisku').onclick = async () => {
   $('#radekPresto').hidden = $('#povelText').hidden = $('#obraz2').hidden = true;
   $('#zpravaD').textContent = !t ? 'Nejdřív v Nastavení vyplň údaje tiskárny.' : t.chyba || (stav.tisk_povolen ? '' : 'Režim nanečisto: nic se neodešle, jen uvidíš povel.');
   $('#spustit').textContent = stav?.tisk_povolen ? 'Spustit tisk' : 'Vyzkoušet nanečisto';
-  radky($('#dSouhrn'), [['Model', uloha.nazev], ['Slicováno pro', `${uloha.material}, tryska ${uloha.tryska.replace('.', ',')} mm`], ['Doba tisku', doba(uloha.souhrn.cas)]]);
-  const shoda = t?.civky.find(c => c.typ === uloha.material)?.id;
-  $('#civky').replaceChildren(...(t?.civky || []).map(c => {
-    const l = document.createElement('label'), i = document.createElement('input'), v = document.createElement('span');
-    l.className = 'prepinac'; i.type = 'radio'; i.name = 'civka'; i.value = c.id; i.checked = c.id === shoda;
-    v.className = 'vz'; v.style.background = /^#[0-9a-f]{6}$/i.test(c.barva) ? c.barva : 'none';
-    l.append(i, v, `${c.nazev}: ${c.typ || 'materiál neznámý'}`);
+  radky($('#dSouhrn'), [['Model', uloha.nazev], ['Slicováno pro', `${[...new Set(uloha.filamenty.map(f => f.typ))].join(' + ')}, tryska ${uloha.tryska.replace('.', ',')} mm`], ['Doba tisku', doba(uloha.souhrn.cas)]]);
+  const vse = (t?.civky || []).filter(c => uloha.filamenty.length === 1 || c.id !== 'ext'), navrh = navrhniCivky(uloha.filamenty, vse);
+  $('#civky').replaceChildren(...uloha.filamenty.map((f, i) => {
+    const l = document.createElement('label'), z = document.createElement('span'), n = document.createElement('span'), c = document.createElement('span'), s = document.createElement('select');
+    l.className = 'civka'; z.className = c.className = 'vz'; z.style.background = f.barva;
+    n.textContent = kratce(f.nazev);
+    napln(s, [['', 'Vyber cívku'], ...vse.map(x => [x.id, `${x.nazev}: ${x.typ || 'neznámý'}`])], navrh[i]);
+    [...s.options].forEach((o, k) => { if (k) o.dataset.barva = /^#[0-9a-f]{6}$/i.test(vse[k - 1].barva) ? vse[k - 1].barva : ''; });
+    l.append(z, n, c, s);
     return l;
   }));
   obnovTisk();
@@ -455,7 +716,7 @@ $('#spustit').onclick = async () => {
   const z = $('#zpravaD');
   z.textContent = 'Posílám soubor do tiskárny a čekám na potvrzení';
   try {
-    const v = await json(`uloha/${uloha.id}/tisk`, { civka: civka(), podlozka_volna: $('#oPrazdna').checked, i_pres_to: $('#oPresto').checked, vyrovnani: $('#oVyrovnani').checked, prutok: $('#oPrutok').checked, casosber: $('#oCasosber').checked });
+    const v = await json(`uloha/${uloha.id}/tisk`, { civky: civky(), podlozka_volna: $('#oPrazdna').checked, i_pres_to: $('#oPresto').checked, vyrovnani: $('#oVyrovnani').checked, prutok: $('#oPrutok').checked, casosber: $('#oCasosber').checked });
     if (v.nanecisto) {
       z.textContent = `Nic se neodeslalo. Kontroly před tiskem ${v.kontroly.replace('MATERIAL: ', '')}`;
       if (!/[.]$/.test(z.textContent)) z.textContent += '.';

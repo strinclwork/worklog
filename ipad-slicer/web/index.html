@@ -32,7 +32,7 @@
     <canvas id="c"></canvas>
     <div id="prazdno">
       <h1>Začni modelem<i>.</i></h1>
-      <button class="tl hlavni" data-vyber>Otevřít STL, 3MF nebo OBJ</button>
+      <button class="tl hlavni" data-vyber>Otevřít STEP, STL, 3MF nebo OBJ</button>
     </div>
     <div id="info" class="mono"></div>
     <div id="nastroje" hidden>
@@ -42,7 +42,11 @@
       <button class="tl" data-n="z">Otočit Z</button>
       <label class="pole-m">Měřítko <input id="meritko" type="text" inputmode="decimal" value="100"> %</label>
       <button class="tl" data-n="kopie">Kopie</button>
+      <button class="tl" data-n="rozdelit">Rozdělit</button>
+      <button class="tl" data-n="malba">Smazat malbu</button>
       <button class="tl" data-n="smazat">Smazat</button>
+      <span id="barvy" role="group" aria-label="Filament modelu"></span>
+      <label class="prepinac" id="radekDil"><input id="jenDil" type="checkbox"> Jen vybraný díl</label>
     </div>
     <div id="posuvnik" hidden>
       <label for="vrstva" id="vrstvaText" class="mono"></label>
@@ -58,7 +62,12 @@
         <button class="tl" id="rozmistit">Rozmístit</button>
       </div>
       <label class="pole">Tryska<select id="tryska"></select></label>
-      <label class="pole">Filament<select id="filament"></select></label>
+      <div class="pole">Filamenty<div id="filamenty"></div></div>
+      <div class="dva odsad">
+        <button class="tl" id="pridejFilament">Přidat</button>
+        <button class="tl" id="zAms">Načíst z AMS</button>
+      </div>
+      <button class="tl siroke" id="jednaBarva" hidden>Vytisknout jednou barvou</button>
       <label class="pole">Kvalita<select id="proces"></select></label>
       <label class="pole">Podložka<select id="podlozka"></select></label>
       <div class="dva">
@@ -77,6 +86,8 @@
 
     <div data-panel="vrstvy" hidden>
       <dl id="souhrn"></dl>
+      <label class="pole" id="radekBarvy" hidden>Barvy náhledu<select id="barvyVrstev">
+        <option value="f">Podle filamentu</option><option value="t">Podle typu dráhy</option></select></label>
       <div id="legenda"></div>
       <button class="tl hlavni siroke" id="kTisku">Vytisknout</button>
       <button class="tl siroke" id="stahnout">Uložit soubor pro tiskárnu</button>
@@ -122,7 +133,7 @@
 <dialog id="dTisk"><form method="dialog">
   <h2>Vytisknout<i>.</i></h2>
   <dl id="dSouhrn"></dl>
-  <div id="civky" role="radiogroup" aria-label="Cívka"></div>
+  <div id="civky"></div>
   <label class="prepinac"><input id="oVyrovnani" type="checkbox" checked> Vyrovnat podložku</label>
   <label class="prepinac"><input id="oPrutok" type="checkbox" checked> Kalibrovat průtok</label>
   <label class="prepinac"><input id="oCasosber" type="checkbox"> Časosběr</label>

@@ -1,4 +1,6 @@
-// Načtení STL, OBJ a 3MF. Výsledek: [{nazev, pozice: Float32Array trojúhelníků v mm}]
+// Načtení STL, OBJ, 3MF a STEP.
+// Výsledek: { modely: [{nazev, dily: [{nazev, pozice, filament, malba}]}], filamenty: {číslo: {barva, nazev}} }
+// pozice = Float32Array trojúhelníků v mm, filament = číslo ve filamenty nebo 0, malba = texty z 3MF nebo null
 import { STLLoader } from '/STLLoader.js';
 import { OBJLoader } from '/OBJLoader.js';
 import { Matrix4, Vector3 } from 'three';
@@ -6,28 +8,41 @@ import { Matrix4, Vector3 } from 'three';
 export async function nacti(soubor) {
   const data = await soubor.arrayBuffer();
   const [, nazev, pripona] = soubor.name.match(/^(.*?)(?:\.([^.]+))?$/);
+  const jeden = pozice => ({ modely: [{ nazev, dily: [{ nazev, pozice, filament: 0, malba: null }] }], filamenty: {} });
   switch ((pripona || '').toLowerCase()) {
-    case 'stl': {
-      const g = new STLLoader().parse(data);
-      return overit([{ nazev, pozice: g.getAttribute('position').array }]);
-    }
+    case 'stl': return overit(jeden(new STLLoader().parse(data).getAttribute('position').array));
     case 'obj': {
       const casti = [];
       new OBJLoader().parse(new TextDecoder().decode(data)).traverse(o => {
-        if (o.isMesh) casti.push(o.geometry.toNonIndexed().getAttribute('position').array);
+        if (o.isMesh) casti.push((o.geometry.index ? o.geometry.toNonIndexed() : o.geometry).getAttribute('position').array);
       });
-      return overit([{ nazev, pozice: spoj(casti) }]);
+      return overit(jeden(spoj(casti)));
     }
     case '3mf': return overit(await nacti3mf(data, nazev));
-    default: throw new Error(`Formát ${pripona ? '.' + pripona : ''} neumím. Použij STL, 3MF nebo OBJ.`);
+    case 'step': case 'stp': return overit(await nactiStep(data, nazev));
+    default: throw new Error(`Formát ${pripona ? '.' + pripona : ''} neumím. Použij STEP, STL, 3MF nebo OBJ.`);
   }
 }
 
-function overit(modely) {
-  const ok = modely.filter(m => m.pozice.length >= 9);
-  if (!ok.length) throw new Error('V souboru není žádný model.');
-  for (const m of ok) for (const h of m.pozice) if (!Number.isFinite(h)) throw new Error('Model obsahuje neplatné souřadnice.');
-  return ok;
+function overit(v) {
+  for (const m of v.modely) m.dily = m.dily.map(procisti).filter(d => d.pozice.length);
+  v.modely = v.modely.filter(m => m.dily.length);
+  if (!v.modely.length) throw new Error('V souboru není žádný model.');
+  return v;
+}
+
+// Vyřadí trojúhelníky bez plochy. Slicer by je zahodil taky a malba by se posunula.
+function procisti(d) {
+  const p = d.pozice, stejny = (a, b) => p[a] === p[b] && p[a + 1] === p[b + 1] && p[a + 2] === p[b + 2];
+  const v = new Float32Array(p.length - p.length % 9), malba = d.malba && [];
+  let n = 0;
+  for (let i = 0; i + 8 < p.length; i += 9) {
+    for (let k = 0; k < 9; k++) if (!Number.isFinite(p[i + k])) throw new Error('Model obsahuje neplatné souřadnice.');
+    if (stejny(i, i + 3) || stejny(i + 3, i + 6) || stejny(i, i + 6)) continue;
+    for (let k = 0; k < 9; k++) v[n++] = p[i + k];
+    malba?.push(d.malba[i / 9]);
+  }
+  return { ...d, pozice: v.slice(0, n), malba: malba?.some(Boolean) ? malba : null };
 }
 
 function spoj(casti) {
@@ -35,6 +50,31 @@ function spoj(casti) {
   let i = 0;
   for (const c of casti) { v.set(c, i); i += c.length; }
   return v;
+}
+
+const hex = c => '#' + c.map(x => Math.round(Math.min(1, Math.max(0, x)) * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+
+async function nactiStep(data, nazev) {
+  const w = new Worker('/step.js');
+  const v = await new Promise((ano, ne) => {
+    w.onmessage = e => ano(e.data);
+    w.onerror = () => ne(new Error('Převodník STEP se nepodařilo načíst. Běží na počítači start.bat?'));
+    w.postMessage(data, [data]);
+  }).finally(() => w.terminate());
+  if (v.chyba) throw new Error(v.chyba);
+  const filamenty = {}, cisla = new Map();
+  const dily = v.meshe.map((m, i) => {
+    let filament = 0;
+    if (m.barva) {
+      const b = hex(m.barva);
+      if (!cisla.has(b)) { cisla.set(b, cisla.size + 1); filamenty[cisla.size] = { barva: b, nazev: '' }; }
+      filament = cisla.get(b);
+    }
+    const pozice = new Float32Array(m.index.length * 3);
+    m.index.forEach((x, k) => { for (let o = 0; o < 3; o++) pozice[k * 3 + o] = m.body[x * 3 + o]; });
+    return { nazev: m.nazev && !/^Open CASCADE/.test(m.nazev) ? m.nazev : `${nazev} ${i + 1}`, pozice, filament, malba: null };
+  });
+  return { modely: [{ nazev, dily }], filamenty };
 }
 
 async function rozbal(buffer) {
@@ -84,12 +124,15 @@ async function nacti3mf(buffer, nazev) {
     if (r) hlavni = r.getAttribute('Target').replace(/^\//, '');
   }
   // Bambu ukládá i modifikátory a blokátory podpěr. Nejsou to tisknutelné díly.
-  const vynech = new Set(), jmena = new Map();
+  const vynech = new Set(), jmena = new Map(), extrudery = new Map();
+  const extruder = e => +(deti(e, 'metadata').find(m => m.getAttribute('key') === 'extruder')?.getAttribute('value') || 0);
   const cfg = await cti('Metadata/model_settings.config');
   if (cfg) for (const o of xml(cfg).getElementsByTagName('object')) {
     const jm = deti(o, 'metadata').find(m => m.getAttribute('key') === 'name');
     if (jm) jmena.set(o.getAttribute('id'), jm.getAttribute('value'));
+    extrudery.set(o.getAttribute('id'), extruder(o));
     for (const c of deti(o, 'part')) {
+      if (extruder(c)) extrudery.set(o.getAttribute('id') + '/' + c.getAttribute('id'), extruder(c));
       const typ = c.getAttribute('subtype');
       if (typ && typ !== 'normal_part') vynech.add(o.getAttribute('id') + '/' + c.getAttribute('id'));
     }
@@ -115,28 +158,43 @@ async function nacti3mf(buffer, nazev) {
       v.forEach((e, i) => {
         p.set(+e.getAttribute('x'), +e.getAttribute('y'), +e.getAttribute('z')).applyMatrix4(m).toArray(b, i * 3);
       });
-      const zrcadlo = m.determinant() < 0, ven = new Float32Array(t.length * 9);
+      const zrcadlo = m.determinant() < 0, ven = new Float32Array(t.length * 9), malba = [];
       t.forEach((e, i) => {
         const r = ['v1', 'v2', 'v3'].map(k => +e.getAttribute(k));
-        if (zrcadlo) r.reverse();
+        if (zrcadlo) r.reverse(); // u zrcadleného dílu by malba neseděla, proto se vynechá
+        else malba[i] = (e.getAttribute('paint_color') || e.getAttribute('slic3rpe:mmu_segmentation') || '').toUpperCase();
         r.forEach((x, k) => ven.set(b.subarray(x * 3, x * 3 + 3), i * 9 + k * 3));
       });
-      casti.push(ven);
+      for (let i = 0; i < malba.length; i++) if (!/^[0-9A-F]*$/.test(malba[i])) malba[i] = '';
+      casti.push({ id, pozice: ven, malba: malba.length ? malba : null });
     }
     for (const s of deti(o, 'components')) for (const c of deti(s, 'component')) {
       const cid = c.getAttribute('objectid');
       if (hloubka === 0 && vynech.has(id + '/' + cid)) continue;
-      casti.push(...await sit(cestaZ(c) || cesta, cid, m.clone().multiply(matice(c.getAttribute('transform'))), hloubka + 1));
+      const pod = await sit(cestaZ(c) || cesta, cid, m.clone().multiply(matice(c.getAttribute('transform'))), hloubka + 1);
+      if (hloubka === 0) for (const d of pod) d.id = cid;
+      casti.push(...pod);
     }
     return casti;
   }
   const { koren } = await dokument(hlavni);
-  const j = JEDNOTKY[koren.getAttribute('unit') || 'millimeter'] || 1, ven = [];
+  const j = JEDNOTKY[koren.getAttribute('unit') || 'millimeter'] || 1, modely = [];
   for (const b of deti(koren, 'build')) for (const it of deti(b, 'item')) {
     if (it.getAttribute('printable') === '0') continue;
     const id = it.getAttribute('objectid');
     const m = new Matrix4().makeScale(j, j, j).multiply(matice(it.getAttribute('transform')));
-    ven.push({ nazev: (jmena.get(id) || nazev).replace(/\.(stl|3mf|obj|step|stp)$/i, ''), pozice: spoj(await sit(cestaZ(it) || hlavni, id, m)) });
+    const jm = (jmena.get(id) || nazev).replace(/\.(stl|3mf|obj|step|stp)$/i, '');
+    const casti = await sit(cestaZ(it) || hlavni, id, m);
+    modely.push({ nazev: jm, dily: casti.map((d, i) => ({
+      nazev: casti.length > 1 ? `${jm} ${i + 1}` : jm, pozice: d.pozice, malba: d.malba,
+      filament: extrudery.get(id + '/' + d.id) || extrudery.get(id) || 0 })) });
   }
-  return ven;
+  const filamenty = {}, projekt = await cti('Metadata/project_settings.config');
+  try {
+    const p = JSON.parse(projekt || '{}');
+    (p.filament_colour || []).forEach((b, i) => {
+      if (/^#[0-9A-Fa-f]{6}/.test(b)) filamenty[i + 1] = { barva: b.slice(0, 7).toUpperCase(), nazev: p.filament_settings_id?.[i] || '' };
+    });
+  } catch { /* starší 3MF mají nastavení v jiném tvaru, barvy se pak neberou */ }
+  return { modely, filamenty };
 }

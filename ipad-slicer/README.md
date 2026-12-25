@@ -41,11 +41,25 @@ Appka tisk nespustí, když tiskárna není volná, má jinou trysku, cívka má
 
 Na routeru nic neotvírej. Appka nesmí být dostupná z internetu.
 
+## STEP
+
+Soubory `.step` a `.stp` se převádějí přímo v iPadu. Sestava zůstane rozdělená na díly, takže každý může mít jiný filament. Barvy se načtou, jen když v souboru jsou.
+
+## Vícebarevný tisk
+
+1. **Načíst z AMS** doplní do seznamu materiály a barvy z tiskárny. Bez tiskárny přidej filament ručně.
+2. Klepni na model a dole vyber číslo filamentu. U modelu z více dílů zapni **Jen vybraný díl** a klepni na díl. **Rozdělit** udělá z dílů samostatné modely.
+3. Průhledný kvádr je čisticí věž. Když překáží, posuň ji prstem. Její velikost je odhad, přesnou ukáže náhled vrstev.
+4. Slicuj a podívej se na řádek **Z toho odpad a věž**. U malých dílů může být odpad větší než samotný díl. Tisk víc kusů najednou ho rozpočítá.
+5. Před tiskem zkontroluj, která cívka patří ke kterému filamentu. Appka navrhne stejný materiál a nejbližší barvu.
+
+Z 3MF se načtou i barvy dílů a malované barvy. Malování přímo v appce není. Z vnější cívky jde tisknout jen jedna barva.
+
 ## Co neumí
 
-- Vícebarevný tisk. Z 3MF se bere jen tvar, barvy a nastavení ne.
-- STEP. Převeď ho na STL nebo 3MF.
-- Malování podpěr, švů a výšku vrstev po částech.
+- Malování barev, podpěr a švů. Podpěry a švy namalované v 3MF se ignorují.
+- Nastavení kvality z 3MF a různou výšku vrstev. Platí to, co je vybrané v appce.
+- Barvy z OBJ.
 
 ## Když něco nejde
 
@@ -55,8 +69,9 @@ Na routeru nic neotvírej. Appka nesmí být dostupná z internetu.
 | iPad se nepřipojí | Stejná Wi-Fi, firewall, počítač neusnul |
 | Tiskárna povel odmítla | Zapnout Developer Mode |
 | Povel odešel, tiskárna nezačala | Zkontroluj displej. V `data/nastaveni.json` jde změnit `url_tisku`, například na `file:///sdcard/{soubor}` nebo `file:///media/usb0/{soubor}` |
+| Čisticí věž je moc blízko | Posuň věž nebo model, případně dej Rozmístit |
 | Čekám na první hlášení | Překlep v sériovém čísle |
 
 Přístupový kód a PIN jsou uložené v `data/nastaveni.json` jako čitelný text. Soubor nikomu neposílej.
 
-3D zobrazení: three.js, licence MIT (`web/three-LICENSE.txt`).
+3D zobrazení: three.js, licence MIT (`web/three-LICENSE.txt`). Čtení STEP: occt-import-js a Open CASCADE, licence LGPL-2.1 (`web/occt/`).

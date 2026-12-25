@@ -15,7 +15,7 @@ import time
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import slicer
 from profily import ChybaProfilu, Profily, pridej_vlastni
@@ -23,10 +23,11 @@ from tiskarna import ChybaTiskarny, Tiskarna, prikaz_k_tisku
 
 ZDE = Path(__file__).resolve().parent
 WEB = ZDE / "web"
-MAX_STL = 300 * 1024 * 1024
+MAX_TELO = 300 * 1024 * 1024
+MAX_DILU = 500
 DRZET_ULOH = 10
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-        ".css": "text/css; charset=utf-8", ".png": "image/png", ".webmanifest": "application/manifest+json"}
+        ".css": "text/css; charset=utf-8", ".png": "image/png", ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8", ".webmanifest": "application/manifest+json"}
 VYCHOZI = {
     "pin": "", "port": 8765, "studio": "", "ip": "", "serie": "", "kod": "",
     "tisk_povolen": False, "url_tisku": "ftp:///{soubor}", "port_mqtt": 8883, "port_ftp": 990,
@@ -56,6 +57,7 @@ class Aplikace:
         if os.environ.get("APPDATA"):
             pridej_vlastni(self.profily, Path(os.environ["APPDATA"]) / "BambuStudio" / "user")
         self.model_id = self.profily._surove["machine"][self.profily.model].get("model_id", "")
+        self._nabidka = None
         self.ulohy = {}
         self.zamek = threading.Lock()
         self.fronta = threading.Lock()
@@ -86,10 +88,15 @@ class Aplikace:
         }
 
     def nabidka(self):
-        trysky = []
-        for prumer, nazev in self.profily.trysky():
-            trysky.append({"mm": prumer, "tiskarna": nazev, **self.profily.nabidka(nazev)})
-        return {"trysky": trysky, "podlozky": slicer.PODLOZKY, "plocha": [256, 256, 256]}
+        if self._nabidka is None:
+            trysky = []
+            for prumer, nazev in self.profily.trysky():
+                n = self.profily.nabidka(nazev)
+                n["filament"] = [self.profily.popis_filamentu(f) for f in n["filament"]]
+                trysky.append({"mm": prumer, "tiskarna": nazev, **n})
+            self._nabidka = {"trysky": trysky, "podlozky": slicer.PODLOZKY, "plocha": [256, 256, 256],
+                             "nejvic_filamentu": slicer.MAX_FILAMENTU}
+        return self._nabidka
 
     def nastav(self, d):
         n = dict(self.n)
@@ -112,37 +119,55 @@ class Aplikace:
             self.pripoj()
         return self.stav()
 
-    def nova_uloha(self, volby, stl):
-        if len(stl) < 134 or len(stl) != 84 + 50 * int.from_bytes(stl[80:84], "little"):
-            raise Chyba("Model nedorazil celý, zkuste to znovu.")
+    def nova_uloha(self, telo):
+        volby, dily = rozloz(telo)
         nabidka = next((t for t in self.nabidka()["trysky"] if t["mm"] == volby.get("tryska")), None)
-        if not nabidka or volby.get("proces") not in nabidka["process"] or volby.get("filament") not in nabidka["filament"]:
-            raise Chyba("Kvalita nebo filament se k téhle trysce nehodí.")
+        if not nabidka or volby.get("proces") not in nabidka["process"]:
+            raise Chyba("Kvalita se k téhle trysce nehodí.")
         if volby.get("podlozka") not in slicer.PODLOZKY:
             raise Chyba("Neznámá podložka.")
-        filament = self.profily.slozeny("filament", volby["filament"])
+        zadane = volby.get("filamenty")
+        if not isinstance(zadane, list) or not 1 <= len(zadane) <= slicer.MAX_FILAMENTU:
+            raise Chyba(f"Filamentů může být 1 až {slicer.MAX_FILAMENTU}.")
+        povolene = {f["nazev"]: f for f in nabidka["filament"]}
+        filamenty, popis = [], []
+        for f in zadane:
+            nazev, barva = f.get("nazev"), str(f.get("barva"))
+            if nazev not in povolene:
+                raise Chyba("Filament se k téhle trysce nehodí.")
+            if not re.fullmatch(r"#[0-9A-Fa-f]{6}", barva):
+                raise Chyba("Barva filamentu nemá správný tvar.")
+            filamenty.append({"profil": self.profily.slozeny("filament", nazev), "barva": barva.upper()})
+            popis.append({"nazev": nazev, "typ": povolene[nazev]["typ"], "barva": barva.upper()})
+        for d in dily:
+            if d["filament"] not in range(1, len(filamenty) + 1):
+                raise Chyba("Díl odkazuje na filament, který není v seznamu.")
+        vez = volby.get("vez")
+        if vez is not None:
+            if not isinstance(vez, list) or len(vez) != 2 or not all(isinstance(x, (int, float)) and 0 <= x <= 256 for x in vez):
+                raise Chyba("Čisticí věž je mimo podložku.")
         proces = slicer.uprav_proces(self.profily.slozeny("process", volby["proces"]), volby)
         stroj = self.profily.slozeny("machine", nabidka["tiskarna"])
         uid = secrets.token_hex(8)
         slozka = self.ulohy_dir / uid
         slozka.mkdir()
         nazev = cisty_nazev(volby.get("nazev"))
-        (slozka / f"{nazev}.stl").write_bytes(stl)
-        uloha = {"id": uid, "stav": "slicuje", "nazev": nazev, "tryska": nabidka["mm"],
-                 "material": (filament.get("filament_type") or ["?"])[0], "filament": volby["filament"],
+        uloha = {"id": uid, "stav": "slicuje", "nazev": nazev, "tryska": nabidka["mm"], "filamenty": popis,
                  "_slozka": slozka, "_proc": None, "_zruseno": False}
         with self.zamek:
             self.ulohy[uid] = uloha
         self.uklid()
 
+        def hlidac(proc):
+            uloha["_proc"] = proc
+            if uloha["_zruseno"]:
+                raise slicer.ChybaSliceru("Zrušeno.")
+
         def prace():
             try:
                 with self.fronta:
-                    if uloha["_zruseno"]:
-                        raise slicer.ChybaSliceru("Zrušeno.")
-                    v = slicer.slicuj(self.program, slozka, nazev, stroj, proces, filament,
-                                      volby["podlozka"], self.model_id,
-                                      lambda p: uloha.__setitem__("_proc", p))
+                    v = slicer.slicuj(self.program, slozka, nazev, stroj, proces, filamenty, dily,
+                                      volby["podlozka"], self.model_id, vez, hlidac)
                 uloha.update(_soubor=v["soubor"], _gcode=v["gcode"], souhrn=v["souhrn"], stav="hotovo")
             except Exception as e:
                 if not isinstance(e, slicer.ChybaSliceru):
@@ -179,16 +204,20 @@ class Aplikace:
         t = self.tiskarna
         if not t:
             raise Chyba("Nejdřív v Nastavení vyplňte údaje tiskárny.")
-        if not re.fullmatch(r"ext|\d{1,3}/\d", str(d.get("civka"))):
-            raise Chyba("Vyberte cívku.")
+        materialy, civky = [f["typ"] for f in u["filamenty"]], d.get("civky")
+        if (not isinstance(civky, list) or len(civky) != len(materialy)
+                or not all(re.fullmatch(r"ext|\d{1,3}/\d", str(c)) for c in civky)):
+            raise Chyba("Vyberte cívku pro každý filament.")
+        if len(civky) > 1 and "ext" in civky:
+            raise Chyba("Vícebarevný tisk jde jen z AMS, ne z vnější cívky.")
         if d.get("podlozka_volna") is not True:
             raise Chyba("Potvrďte, že je podložka prázdná.")
         jmeno = f"{u['nazev']}.gcode.3mf"
         md5 = hashlib.md5(u["_soubor"].read_bytes()).hexdigest().upper()
-        prikaz = prikaz_k_tisku(jmeno, md5, d["civka"], d, self.n["url_tisku"])
+        prikaz = prikaz_k_tisku(jmeno, md5, civky, d, self.n["url_tisku"])
 
         def kontrola():
-            t.zkontroluj(u["tryska"], u["material"], d["civka"], d.get("i_pres_to") is True)
+            t.zkontroluj(u["tryska"], materialy, civky, d.get("i_pres_to") is True)
 
         if not self.n["tisk_povolen"]:
             try:
@@ -203,6 +232,35 @@ class Aplikace:
         finally:
             u["_tiskne"] = False
         return {"nanecisto": False}
+
+
+def rozloz(telo):
+    """Tělo požadavku: délka JSON (uint32), JSON a za ním STL a malba jednotlivých dílů."""
+    chyba = Chyba("Model nedorazil celý, zkuste to znovu.")
+    try:
+        delka = int.from_bytes(telo[:4], "little")
+        volby = json.loads(telo[4:4 + delka])
+        poloha, dily = 4 + delka, []
+        if not 1 <= len(volby["dily"]) <= MAX_DILU:
+            raise Chyba(f"Dílů může být nejvýš {MAX_DILU}.")
+        for d in volby["dily"]:
+            pocet, objekt, filament, malba_b = (int(d[k]) for k in ("trojuhelniku", "objekt", "filament", "malba"))
+            konec = poloha + 84 + 50 * pocet
+            stl = telo[poloha:konec]
+            if pocet < 1 or objekt < 1 or malba_b < 0 or len(stl) != 84 + 50 * pocet or int.from_bytes(stl[80:84], "little") != pocet:
+                raise chyba
+            malba = None
+            if malba_b:
+                malba = telo[konec:konec + malba_b].decode("ascii").split("\n")
+                if len(malba) != pocet or not all(re.fullmatch(r"[0-9A-F]*", m) for m in malba):
+                    raise chyba
+            dily.append({"stl": stl, "objekt": objekt, "filament": filament, "malba": malba})
+            poloha = konec + malba_b
+        if poloha != len(telo):
+            raise chyba
+    except (KeyError, TypeError, ValueError):
+        raise chyba from None
+    return volby, dily
 
 
 def verejne(u):
@@ -272,8 +330,7 @@ class Obsluha(BaseHTTPRequestHandler):
             case ("POST", "nastaveni"):
                 self._json(app.nastav(self._telo_json()))
             case ("POST", "slicovat"):
-                volby = json.loads(parse_qs(urlsplit(self.path).query)["volby"][0])
-                self._json(app.nova_uloha(volby, self._telo(MAX_STL)))
+                self._json(app.nova_uloha(self._telo(MAX_TELO)))
             case ("GET", "uloha", uid):
                 self._json(verejne(app.uloha(uid)))
             case ("POST", "uloha", uid, "zrusit"):
@@ -322,7 +379,11 @@ class Obsluha(BaseHTTPRequestHandler):
         cil = (WEB / (cesta.lstrip("/") or "index.html")).resolve()
         if not cil.is_relative_to(WEB) or not cil.is_file() or cil.suffix not in MIME:
             raise Chyba("Nenalezeno.", 404)
-        self._odpoved(200, cil.read_bytes(), MIME[cil.suffix])
+        info = cil.stat()
+        znacka = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
+        if self.headers.get("If-None-Match") == znacka:
+            return self._odpoved(304, b"", MIME[cil.suffix], {"ETag": znacka})
+        self._odpoved(200, cil.read_bytes(), MIME[cil.suffix], {"ETag": znacka})
 
     def _json(self, d, kod=200):
         self._odpoved(kod, json.dumps(d, ensure_ascii=False).encode(), "application/json; charset=utf-8")

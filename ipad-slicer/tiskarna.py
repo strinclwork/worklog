@@ -193,7 +193,7 @@ class Tiskarna:
         cislo = self._posli_zpravu({"print": {"command": prikaz, "param": ""}})
         return self._cekej_na_odpoved(cislo, 6, None)
 
-    def zkontroluj(self, tryska, material, civka, i_pres_to=False):
+    def zkontroluj(self, tryska, materialy, civky, i_pres_to=False):
         """Důvody, proč teď netisknout. Bez splnění se povel k tisku neodešle."""
         s = self.stav()
         if not s["pripojeno"] or s["stav"] is None:
@@ -202,14 +202,14 @@ class Tiskarna:
             raise ChybaTiskarny(f"Tiskárna není volná (stav {s['stav']}).")
         if s["tryska_mm"] and float(s["tryska_mm"]) != float(tryska):
             raise ChybaTiskarny(f"V tiskárně je tryska {s['tryska_mm']} mm, ale slicováno je pro {tryska} mm.")
-        nalez = next((c for c in s["civky"] if c["id"] == civka), None)
-        if nalez is None:
-            raise ChybaTiskarny("Vybraná cívka v tiskárně není. Obnovte stav a vyberte ji znovu.")
-        if not i_pres_to and nalez["typ"] != material:
-            raise ChybaTiskarny(
-                f"MATERIAL: v cívce {nalez['nazev']} je {nalez['typ'] or 'neznámý materiál'}, slicováno je pro {material}."
-            )
-        return nalez
+        for material, civka in zip(materialy, civky, strict=True):
+            nalez = next((c for c in s["civky"] if c["id"] == civka), None)
+            if nalez is None:
+                raise ChybaTiskarny("Vybraná cívka v tiskárně není. Obnovte stav a vyberte ji znovu.")
+            if not i_pres_to and nalez["typ"] != material:
+                raise ChybaTiskarny(
+                    f"MATERIAL: v cívce {nalez['nazev']} je {nalez['typ'] or 'neznámý materiál'}, slicováno je pro {material}."
+                )
 
     def nahraj(self, soubor, jmeno):
         ctx = _tls()
@@ -282,22 +282,28 @@ def _civky(d):
                 continue
             s = int(t.get("id", 0))
             jmeno = f"AMS {a + 1}, pozice {s + 1}" if a < 100 else f"AMS HT {a - 127}"
-            ven.append({"id": f"{a}/{s}", "nazev": jmeno, "typ": t["tray_type"],
+            ven.append({"id": f"{a}/{s}", "nazev": jmeno, "typ": t["tray_type"], "kod": t.get("tray_info_idx") or "",
                         "barva": "#" + str(t.get("tray_color", ""))[:6]})
     vnejsi = d.get("vt_tray") or {}
     if not vnejsi and d.get("vir_slot"):
         vnejsi = d["vir_slot"][0]
     ven.append({"id": "ext", "nazev": "Vnější cívka", "typ": vnejsi.get("tray_type") or "",
+                "kod": vnejsi.get("tray_info_idx") or "",
                 "barva": "#" + str(vnejsi.get("tray_color") or "808080")[:6]})
     return ven
 
 
-def prikaz_k_tisku(jmeno, md5, civka, volby, vzor_url):
-    if civka == "ext":
-        ams, stare, nove = False, [-1], [{"ams_id": 255, "slot_id": 0}]
-    else:
-        a, s = (int(x) for x in civka.split("/"))
-        ams, stare, nove = True, [a * 4 + s if a < 100 else a], [{"ams_id": a, "slot_id": s}]
+def prikaz_k_tisku(jmeno, md5, civky, volby, vzor_url):
+    """civky[i] je cívka pro filament i + 1 v projektu."""
+    ams, stare, nove = civky != ["ext"], [], []
+    for civka in civky:
+        if civka == "ext":
+            stare.append(-1)
+            nove.append({"ams_id": 255, "slot_id": 0})
+        else:
+            a, s = (int(x) for x in civka.split("/"))
+            stare.append(a * 4 + s if a < 100 else a)
+            nove.append({"ams_id": a, "slot_id": s})
     return {
         "command": "project_file",
         "param": "Metadata/plate_1.gcode",
