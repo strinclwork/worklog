@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Slicer P2S">
+<meta name="theme-color" content="#0A0B0D">
+<link rel="apple-touch-icon" href="/ikona.png">
+<link rel="icon" href="/ikona.png">
+<link rel="manifest" href="/app.webmanifest">
+<title>Slicer P2S</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styl.css">
+<script type="importmap">{"imports":{"three":"/three.module.js"}}</script>
+</head>
+<body>
+<header>
+  <span class="znacka">Štrincl<i>_</i></span>
+  <nav role="tablist">
+    <button role="tab" data-karta="priprava" aria-selected="true">Příprava</button>
+    <button role="tab" data-karta="vrstvy" aria-selected="false" disabled>Vrstvy</button>
+    <button role="tab" data-karta="tisk" aria-selected="false">Tiskárna</button>
+  </nav>
+  <span id="stavRadek" class="mono"></span>
+  <button id="otevriNastaveni" class="tl">Nastavení</button>
+</header>
+
+<main>
+  <section id="platno">
+    <canvas id="c"></canvas>
+    <div id="prazdno">
+      <h1>Začni modelem<i>.</i></h1>
+      <button class="tl hlavni" data-vyber>Otevřít STL, 3MF nebo OBJ</button>
+    </div>
+    <div id="info" class="mono"></div>
+    <div id="nastroje" hidden>
+      <button class="tl" data-n="plocha">Položit na plochu</button>
+      <button class="tl" data-n="x">Otočit X</button>
+      <button class="tl" data-n="y">Otočit Y</button>
+      <button class="tl" data-n="z">Otočit Z</button>
+      <label class="pole-m">Měřítko <input id="meritko" type="text" inputmode="decimal" value="100"> %</label>
+      <button class="tl" data-n="kopie">Kopie</button>
+      <button class="tl" data-n="smazat">Smazat</button>
+    </div>
+    <div id="posuvnik" hidden>
+      <label for="vrstva" id="vrstvaText" class="mono"></label>
+      <input id="vrstva" type="range" min="1" value="1">
+      <label class="prepinac"><input id="jenJedna" type="checkbox"> Jen tato vrstva</label>
+    </div>
+  </section>
+
+  <aside>
+    <div data-panel="priprava">
+      <div class="dva">
+        <button class="tl" data-vyber>Přidat model</button>
+        <button class="tl" id="rozmistit">Rozmístit</button>
+      </div>
+      <label class="pole">Tryska<select id="tryska"></select></label>
+      <label class="pole">Filament<select id="filament"></select></label>
+      <label class="pole">Kvalita<select id="proces"></select></label>
+      <label class="pole">Podložka<select id="podlozka"></select></label>
+      <div class="dva">
+        <label class="pole">Výplň (%)<input id="vypln" type="text" inputmode="numeric" placeholder="z profilu"></label>
+        <label class="pole">Počet stěn<input id="steny" type="text" inputmode="numeric" placeholder="z profilu"></label>
+      </div>
+      <label class="pole">Podpěry<select id="podpery">
+        <option value="">Podle profilu</option><option value="ne">Bez podpěr</option>
+        <option value="tree(auto)">Stromové</option><option value="normal(auto)">Klasické</option></select></label>
+      <label class="pole">Lem u podložky<select id="lem">
+        <option value="">Podle profilu</option><option value="auto_brim">Automaticky</option>
+        <option value="outer_only">Vnější</option><option value="no_brim">Bez lemu</option></select></label>
+      <button class="tl hlavni siroke" id="slicovat" disabled>Slicovat</button>
+      <p id="zprava" class="zprava" role="status"></p>
+    </div>
+
+    <div data-panel="vrstvy" hidden>
+      <dl id="souhrn"></dl>
+      <div id="legenda"></div>
+      <button class="tl hlavni siroke" id="kTisku">Vytisknout</button>
+      <button class="tl siroke" id="stahnout">Uložit soubor pro tiskárnu</button>
+      <p id="zpravaV" class="zprava" role="status"></p>
+    </div>
+
+    <div data-panel="tisk" hidden>
+      <dl id="tStav"></dl>
+      <div class="tri" id="povely" hidden>
+        <button class="tl" data-povel="pause">Pauza</button>
+        <button class="tl" data-povel="resume">Pokračovat</button>
+        <button class="tl" data-povel="stop">Zastavit</button>
+      </div>
+      <button class="tl siroke" data-kamera="obraz1">Načíst snímek z kamery</button>
+      <img id="obraz1" alt="Snímek z kamery tiskárny" hidden>
+      <p id="zpravaT" class="zprava" role="status"></p>
+    </div>
+  </aside>
+</main>
+
+<input id="soubor" type="file" multiple hidden>
+
+<dialog id="dPin"><form method="dialog">
+  <h2>Zadej PIN<i>.</i></h2>
+  <p>Najdeš ho v okně serveru na počítači.</p>
+  <label class="pole">PIN<input id="pin" autocapitalize="none" autocomplete="off" autocorrect="off"></label>
+  <p class="zprava" id="zpravaP"></p>
+  <button class="tl hlavni siroke">Přihlásit</button>
+</form></dialog>
+
+<dialog id="dNastaveni"><form method="dialog">
+  <h2>Tiskárna<i>.</i></h2>
+  <label class="pole">IP adresa<input id="nIp" inputmode="decimal" autocomplete="off"></label>
+  <label class="pole">Sériové číslo<input id="nSerie" autocapitalize="characters" autocomplete="off"></label>
+  <label class="pole">Přístupový kód<input id="nKod" autocapitalize="none" autocomplete="off"></label>
+  <label class="prepinac"><input id="nTisk" type="checkbox"> Povolit skutečné odesílání tisku</label>
+  <p>Dokud je vypnuté, appka jen ukáže, co by poslala.</p>
+  <p class="zprava" id="zpravaN"></p>
+  <div class="dva"><button class="tl" value="zavrit" type="button" data-zavri>Zavřít</button>
+  <button class="tl hlavni" id="nUloz" type="button">Uložit</button></div>
+</form></dialog>
+
+<dialog id="dTisk"><form method="dialog">
+  <h2>Vytisknout<i>.</i></h2>
+  <dl id="dSouhrn"></dl>
+  <div id="civky" role="radiogroup" aria-label="Cívka"></div>
+  <label class="prepinac"><input id="oVyrovnani" type="checkbox" checked> Vyrovnat podložku</label>
+  <label class="prepinac"><input id="oPrutok" type="checkbox" checked> Kalibrovat průtok</label>
+  <label class="prepinac"><input id="oCasosber" type="checkbox"> Časosběr</label>
+  <button class="tl siroke" type="button" data-kamera="obraz2">Zkontrolovat podložku kamerou</button>
+  <img id="obraz2" alt="Snímek z kamery tiskárny" hidden>
+  <label class="prepinac"><input id="oPrazdna" type="checkbox"> Podložka je prázdná a čistá</label>
+  <label class="prepinac" id="radekPresto" hidden><input id="oPresto" type="checkbox"> Tisknout i s jiným materiálem</label>
+  <p class="zprava" id="zpravaD" role="status"></p>
+  <pre id="povelText" hidden></pre>
+  <div class="dva"><button class="tl" type="button" data-zavri>Zavřít</button>
+  <button class="tl hlavni" id="spustit" type="button" disabled>Spustit tisk</button></div>
+</form></dialog>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
